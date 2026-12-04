@@ -1,0 +1,6 @@
+{
+  "name": "ملف الجريمة — لعبة تحقيق جماعية",
+  "description": "لعبة جريمة قتل جماعية تفاعلية لـ 2 إلى 4 لاعبين تتغير أحداثها وقصتها بالكامل في كل جولة جديدة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
