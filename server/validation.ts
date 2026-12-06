@@ -159,6 +159,8 @@ export function validateClientEvent(raw: unknown): ValidationResult {
     case 'game:force_advance':
     case 'game:extend_time':
     case 'game:play_again':
+    case 'game:retry_ai_generation':
+    case 'game:approve_fast_search':
       return { ok: true, event: { type } };
     default:
       return { ok: false, error: 'رسالة غير معروفة. حدّث الصفحة وحاول مجدداً.' };
