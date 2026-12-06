@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import type {
   AccusationSubmission,
+  AiGenerationFailure,
   CaseEngine,
   CaseSecret,
   CaseTheme,
@@ -44,7 +45,11 @@ import {
   validateRoomJoin,
   type CaseStats,
 } from './src/game/rules';
-import { generateDynamicCase, generateSuspectReply } from './server/caseGenerator';
+import {
+  AiCaseGenerationError,
+  generateDynamicCase,
+  generateSuspectReply,
+} from './server/caseGenerator';
 import { validateClientEvent } from './server/validation';
 import { BOT_NAMES, decideBotAction, type BotView } from './server/bots';
 
@@ -94,6 +99,7 @@ interface RoomState {
   isGenerating: boolean;
   error: string | null;
   notice: string | null;
+  aiFailure: AiGenerationFailure | null;
   phaseEndsAt: number | null;
   phaseDurationMs: number;
   phaseTimer: NodeJS.Timeout | null;
@@ -157,6 +163,7 @@ function projectState(room: RoomState, viewerId: string): RoomPublicState {
     isGenerating: room.isGenerating,
     error: room.error,
     notice: room.notice,
+    aiFailure: room.aiFailure,
     phaseEndsAt: room.phaseEndsAt,
     phaseDurationMs: room.phaseDurationMs,
   };
@@ -390,14 +397,29 @@ function assignRoles(room: RoomState): void {
   });
 }
 
-async function startOrRestartCase(room: RoomState): Promise<void> {
+const FAST_SEARCH_APPROVED_NOTICE =
+  'وافق المضيف على المتابعة بالبحث السريع، فبدأت القضية بالمحرك الإجرائي السريع.';
+
+/**
+ * Generates a case and enters BRIEFING. When AI creative generation fails,
+ * the room instead enters the pending host-decision state (room.aiFailure):
+ * the game does not start, the engine stays 'ai', and no phase timer runs
+ * until the host retries or explicitly approves fast search.
+ */
+async function startOrRestartCase(
+  room: RoomState,
+  source: 'start' | 'rematch',
+  options: { approvedFastSearch?: boolean } = {}
+): Promise<void> {
+  if (room.isGenerating) return; // never run concurrent generations
+  const attemptsSoFar = room.aiFailure?.attempts ?? 0;
   room.isGenerating = true;
   room.error = null;
   room.notice = null;
   broadcast(room);
   try {
     const settingKey = resolveSettingKey(room.theme);
-    const { caseData, notice } = await generateDynamicCase(
+    const { caseData } = await generateDynamicCase(
       settingKey,
       room.previousSignatures,
       room.caseEngine,
@@ -407,7 +429,8 @@ async function startOrRestartCase(room: RoomState): Promise<void> {
     room.previousSignatures.add(`${caseData.title}|${caseData.victimName}|${culprit?.name ?? ''}`);
 
     room.caseData = caseData;
-    room.notice = notice;
+    room.aiFailure = null;
+    room.notice = options.approvedFastSearch ? FAST_SEARCH_APPROVED_NOTICE : null;
     room.clueStates = new Map(
       caseData.clues.map((c) => [
         c.id,
@@ -428,15 +451,27 @@ async function startOrRestartCase(room: RoomState): Promise<void> {
     }
     resetRoundState(room);
     systemChat(room, `فتح ملف قضية جديد: «${caseData.title}». اقرأوا الموجز واستعدوا للتحقيق.`);
-    if (notice) systemChat(room, notice);
+    if (room.notice) systemChat(room, room.notice);
     room.isGenerating = false;
     startPhaseTimer(room);
     broadcast(room);
     scheduleBots(room);
   } catch (err) {
     room.isGenerating = false;
-    room.error =
-      err instanceof Error ? err.message : 'تعذر توليد القضية. حاول مرة أخرى أو بدّل المحرك.';
+    if (err instanceof AiCaseGenerationError) {
+      room.aiFailure = {
+        message: err.message,
+        canRetry: true,
+        source,
+        attempts: attemptsSoFar + 1,
+      };
+      systemChat(
+        room,
+        'تعذّر توليد القضية بالتأليف الإبداعي. لن ننتقل إلى البحث السريع إلا بموافقة المضيف: يمكنه إعادة المحاولة أو الموافقة على البحث السريع.'
+      );
+    } else {
+      room.error = 'تعذر توليد القضية. حاول مرة أخرى.';
+    }
     broadcast(room);
   }
 }
@@ -827,6 +862,7 @@ function handleCreate(ws: WebSocket, meta: ConnectionMeta, event: Extract<Client
     isGenerating: false,
     error: null,
     notice: null,
+    aiFailure: null,
     phaseEndsAt: null,
     phaseDurationMs: 0,
     phaseTimer: null,
@@ -908,6 +944,9 @@ function handleReconnect(
   player.ws = ws;
   player.connected = true;
   player.reconnectToken = makeReconnectToken(); // rotate on every reconnect
+  if (!room.players.some((p) => p.isHost)) {
+    player.isHost = true;
+  }
   room.lastActivityAt = Date.now();
   (ws as unknown as { __binding?: { roomCode: string; playerId: string } }).__binding = {
     roomCode: room.code,
@@ -930,12 +969,15 @@ function handleDisconnect(ws: WebSocket): void {
   room.lastActivityAt = Date.now();
 
   if (player.isHost) {
-    player.isHost = false;
     const nextHost = room.players.find((p) => !p.isBot && p.connected);
     if (nextHost) {
+      player.isHost = false;
       nextHost.isHost = true;
       systemChat(room, `غادر المضيف، وأصبح ${nextHost.name} مضيف الغرفة.`);
     }
+    // With no connected human to inherit the seat, the disconnected host
+    // keeps the role so reconnecting restores host-only actions (such as a
+    // pending AI retry/approve decision).
   }
   broadcast(room);
   // Re-evaluate completion: the leaver may have been the last blocker.
@@ -981,6 +1023,13 @@ async function dispatchBoundEvent(
         sendError(ws, 'يمكن تغيير محرك القضايا في الردهة فقط.');
         return;
       }
+      if (room.aiFailure) {
+        sendError(
+          ws,
+          'بانتظار قرارك بشأن فشل التأليف الإبداعي: أعد المحاولة أو وافق على البحث السريع من رسالة القرار.'
+        );
+        return;
+      }
       room.caseEngine = event.engine;
       broadcast(room);
       return;
@@ -1009,6 +1058,13 @@ async function dispatchBoundEvent(
         sendError(ws, 'اللعبة بدأت بالفعل.');
         return;
       }
+      if (room.aiFailure) {
+        sendError(
+          ws,
+          'بانتظار قرارك بشأن فشل التأليف الإبداعي: أعد المحاولة أو وافق على البحث السريع من رسالة القرار.'
+        );
+        return;
+      }
       if (!canStartGame(room.players.map(publicPlayer), room.isGenerating, room.botsEnabled)) {
         sendError(
           ws,
@@ -1018,7 +1074,7 @@ async function dispatchBoundEvent(
         );
         return;
       }
-      await startOrRestartCase(room);
+      await startOrRestartCase(room, 'start');
       return;
     }
     case 'game:play_again':
@@ -1027,12 +1083,51 @@ async function dispatchBoundEvent(
         sendError(ws, 'إعادة اللعب متاحة بعد كشف الحقيقة فقط.');
         return;
       }
+      if (room.aiFailure) {
+        sendError(
+          ws,
+          'بانتظار قرارك بشأن فشل التأليف الإبداعي: أعد المحاولة أو وافق على البحث السريع من رسالة القرار.'
+        );
+        return;
+      }
       if (!canStartGame(room.players.map(publicPlayer), room.isGenerating, room.botsEnabled)) {
         sendError(ws, 'لا يوجد محققون متصلون بما يكفي لبدء قضية جديدة.');
         return;
       }
-      await startOrRestartCase(room);
+      await startOrRestartCase(room, 'rematch');
       return;
+    case 'game:retry_ai_generation':
+    case 'game:approve_fast_search': {
+      if (!hostOnly()) return;
+      const failure = room.aiFailure;
+      if (!failure) {
+        sendError(ws, 'لا توجد محاولة تأليف إبداعي فاشلة بانتظار قرارك الآن.');
+        return;
+      }
+      if (room.isGenerating) {
+        sendError(ws, 'جارٍ توليد القضية الآن. انتظر انتهاء المحاولة الحالية.');
+        return;
+      }
+      const expectedPhase = failure.source === 'start' ? 'LOBBY' : 'RESOLUTION';
+      if (room.phase !== expectedPhase || room.caseEngine !== 'ai') {
+        sendError(ws, 'قرار التأليف الإبداعي غير متاح في حالة الغرفة الحالية.');
+        return;
+      }
+      if (!canStartGame(room.players.map(publicPlayer), room.isGenerating, room.botsEnabled)) {
+        sendError(ws, 'لا يوجد محققون متصلون بما يكفي لبدء القضية الآن.');
+        return;
+      }
+      if (event.type === 'game:approve_fast_search') {
+        room.caseEngine = 'fast';
+        room.aiFailure = null;
+        systemChat(room, `وافق المضيف ${player.name} على المتابعة بالبحث السريع.`);
+        await startOrRestartCase(room, failure.source, { approvedFastSearch: true });
+      } else {
+        systemChat(room, `يعيد المضيف ${player.name} محاولة التأليف الإبداعي.`);
+        await startOrRestartCase(room, failure.source);
+      }
+      return;
+    }
     case 'game:ready_investigate':
       if (room.phase !== 'BRIEFING') {
         sendError(ws, 'الاستعداد للتحقيق متاح أثناء الموجز فقط.');

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  generateCaseWithFallback,
+  AiCaseGenerationError,
+  generateAiCaseWithValidation,
+  generateDynamicCase,
   normalizeAiCasePayload,
   suspectReplyWithFallback,
 } from './caseGenerator';
@@ -81,21 +83,38 @@ test('normalizeAiCasePayload repairs unfair payloads so the case is solvable', (
   assert.equal(report.ok, true, report.issues.join('؛ '));
 });
 
-test('generateCaseWithFallback returns a procedural case with an Arabic notice when AI fails', async () => {
-  const result = await generateCaseWithFallback(
-    async () => {
-      throw new Error('API_KEY_INVALID');
-    },
-    'train',
-    new Set()
+test('generateAiCaseWithValidation throws an Arabic AiCaseGenerationError instead of substituting a procedural case', async () => {
+  await assert.rejects(
+    generateAiCaseWithValidation(async () => {
+      throw new Error('API_KEY_INVALID raw provider payload');
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof AiCaseGenerationError);
+      assert.ok(err.message.includes('مفتاح'), `Arabic reason category: ${err.message}`);
+      assert.ok(!err.message.includes('API_KEY_INVALID'), 'raw provider error must not leak');
+      assert.ok(!err.message.includes('raw provider payload'), 'raw provider error must not leak');
+      return true;
+    }
   );
-  assert.equal(result.caseData.suspects.length, 4);
-  assert.equal(result.caseData.clues.length, 18);
-  assert.ok(result.notice && result.notice.length > 10);
-  assert.equal(validateCaseFairness(result.caseData).ok, true);
 });
 
-test('generateCaseWithFallback passes through a healthy AI case without a notice', async () => {
+test('generateDynamicCase with engine ai and no configured key awaits a host decision instead of switching engines', async () => {
+  const previous = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = '';
+  try {
+    await assert.rejects(generateDynamicCase('train', new Set(), 'ai'), (err: unknown) => {
+      assert.ok(err instanceof AiCaseGenerationError);
+      assert.ok(err.message.includes('مفتاح'), `no-key message: ${err.message}`);
+      assert.ok(err.message.includes('البحث السريع'), 'message offers fast search approval');
+      return true;
+    });
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previous;
+  }
+});
+
+test('generateAiCaseWithValidation passes through a healthy AI case', async () => {
   const healthy = normalizeAiCasePayload(
     {
       culpritId: 'suspect-1',
@@ -112,9 +131,9 @@ test('generateCaseWithFallback passes through a healthy AI case without a notice
     },
     'yacht'
   );
-  const result = await generateCaseWithFallback(async () => healthy, 'yacht', new Set());
-  assert.equal(result.caseData, healthy);
-  assert.equal(result.notice, null);
+  const result = await generateAiCaseWithValidation(async () => healthy);
+  assert.equal(result, healthy);
+  assert.equal(validateCaseFairness(result).ok, true);
 });
 
 test('suspectReplyWithFallback falls back procedurally on AI failure or empty replies', async () => {

@@ -8,6 +8,7 @@ import type {
   RoomPublicState,
 } from '../shared/types';
 import { canStartGame, DIFFICULTY_CONFIG } from '../game/rules';
+import { AiFailureDecision } from './AiFailureDecision';
 import { soundFx } from '../utils/sound';
 
 interface LobbyScreenProps {
@@ -23,6 +24,8 @@ interface LobbyScreenProps {
   onSetDifficulty: (difficulty: GameDifficulty) => void;
   onSetBots: (enabled: boolean) => void;
   onStartGame: () => void;
+  onRetryAiGeneration: () => void;
+  onApproveFastSearch: () => void;
   onLeaveRoom: () => void;
 }
 
@@ -55,6 +58,8 @@ export function LobbyScreen({
   onSetDifficulty,
   onSetBots,
   onStartGame,
+  onRetryAiGeneration,
+  onApproveFastSearch,
   onLeaveRoom,
 }: LobbyScreenProps) {
   const [copied, setCopied] = useState(false);
@@ -217,7 +222,7 @@ export function LobbyScreen({
                 <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#2A303E] bg-[#0C0E12] p-1">
                   <button
                     type="button"
-                    disabled={!currentPlayer.isHost || room.isGenerating}
+                    disabled={!currentPlayer.isHost || room.isGenerating || room.aiFailure !== null}
                     onClick={() => {
                       soundFx.playClick();
                       onSetEngine('ai');
@@ -232,7 +237,7 @@ export function LobbyScreen({
                   </button>
                   <button
                     type="button"
-                    disabled={!currentPlayer.isHost || room.isGenerating}
+                    disabled={!currentPlayer.isHost || room.isGenerating || room.aiFailure !== null}
                     onClick={() => {
                       soundFx.playClick();
                       onSetEngine('fast');
@@ -357,7 +362,16 @@ export function LobbyScreen({
                 </div>
               )}
 
-              {currentPlayer.isHost ? (
+              {room.aiFailure ? (
+                <AiFailureDecision
+                  failure={room.aiFailure}
+                  isHost={currentPlayer.isHost}
+                  isGenerating={room.isGenerating}
+                  connected={connected}
+                  onRetryAiGeneration={onRetryAiGeneration}
+                  onApproveFastSearch={onApproveFastSearch}
+                />
+              ) : currentPlayer.isHost ? (
                 <>
                   <button
                     type="button"

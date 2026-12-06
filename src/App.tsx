@@ -157,6 +157,8 @@ export default function App() {
           onSetDifficulty={(difficulty) => sendEvent({ type: 'room:set_difficulty', difficulty })}
           onSetBots={(enabled) => sendEvent({ type: 'room:set_bots', enabled })}
           onStartGame={() => sendEvent({ type: 'game:start' })}
+          onRetryAiGeneration={() => sendEvent({ type: 'game:retry_ai_generation' })}
+          onApproveFastSearch={() => sendEvent({ type: 'game:approve_fast_search' })}
           onLeaveRoom={leaveRoom}
         />
       </>
@@ -253,6 +255,8 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onOpenHelp={openHelp}
           onPlayAgain={() => sendEvent({ type: 'game:play_again' })}
+          onRetryAiGeneration={() => sendEvent({ type: 'game:retry_ai_generation' })}
+          onApproveFastSearch={() => sendEvent({ type: 'game:approve_fast_search' })}
           onLeaveRoom={leaveRoom}
         />
       </>

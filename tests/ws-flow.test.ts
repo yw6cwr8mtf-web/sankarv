@@ -392,16 +392,168 @@ test('oversized payload closes only the offending connection', async (t) => {
   fresh.close();
 });
 
-test('AI failure with a dummy key falls back to a procedural case with a notice', { timeout: 120000 }, async (t) => {
+async function waitAiFailure(client: TestClient, attempts = 1): Promise<void> {
+  await client.waitFor(
+    () =>
+      client.state!.aiFailure !== null &&
+      client.state!.aiFailure.attempts >= attempts &&
+      !client.state!.isGenerating,
+    `aiFailure decision state (attempts >= ${attempts})`,
+    90000
+  );
+}
+
+test('AI failure awaits host decision: no auto fast switch, retry fails again, approval starts fast search', { timeout: 240000 }, async (t) => {
   const server = await startServer({ GEMINI_API_KEY: 'dummy-invalid-key-for-fallback-test' });
   t.after(() => server.stop());
   const host = await createRoom(server.port, 'المضيف');
+  const guest = await joinRoom(server.port, host.state!.code, 'ضيفة');
+  await host.waitFor(
+    () => host.state!.players.filter((p) => !p.isBot).length === 2,
+    'two humans seated'
+  );
+
   host.send({ type: 'game:start' }); // engine defaults to ai
-  await host.waitPhase('BRIEFING', 90000);
-  assert.ok(host.state!.caseData, 'case generated procedurally');
+  await waitAiFailure(host);
+
+  // The game must NOT have started and the engine must NOT have switched.
+  assert.equal(host.state!.phase, 'LOBBY');
+  assert.equal(host.state!.caseData, null);
+  assert.equal(host.state!.caseEngine, 'ai');
+  assert.equal(host.state!.aiFailure!.canRetry, true);
+  assert.equal(host.state!.aiFailure!.source, 'start');
+  assert.ok(host.state!.aiFailure!.message.length > 5, 'Arabic reason present');
   assert.ok(
-    host.state!.notice?.includes('المحرك الإجرائي'),
-    `fallback notice present: ${host.state!.notice}`
+    !host.state!.aiFailure!.message.includes('dummy-invalid-key'),
+    'no raw provider/key material in the message'
+  );
+  // Non-host players see the pending decision too.
+  await guest.waitFor(() => guest.state!.aiFailure !== null, 'guest sees pending decision');
+  assert.equal(guest.state!.phase, 'LOBBY');
+
+  // Non-host retry/approve attempts are rejected by the server.
+  const guestErrorsBefore = guest.errors.length;
+  guest.send({ type: 'game:retry_ai_generation' });
+  guest.send({ type: 'game:approve_fast_search' });
+  await guest.waitFor(() => guest.errors.length >= guestErrorsBefore + 2, 'non-host decisions rejected');
+  assert.ok(host.state!.aiFailure, 'decision still pending after non-host attempts');
+  assert.equal(host.state!.caseEngine, 'ai');
+
+  // Plain start cannot bypass the decision.
+  const hostErrorsBefore = host.errors.length;
+  host.send({ type: 'game:start' });
+  await host.waitFor(() => host.errors.length > hostErrorsBefore, 'start blocked during decision');
+  assert.equal(host.state!.phase, 'LOBBY');
+
+  // Host retry re-runs AI generation and lands back in the decision state.
+  host.send({ type: 'game:retry_ai_generation' });
+  await waitAiFailure(host, 2);
+  assert.equal(host.state!.phase, 'LOBBY');
+  assert.equal(host.state!.caseEngine, 'ai');
+  assert.equal(host.state!.caseData, null);
+
+  // Only explicit approval switches to fast search and starts the game.
+  host.send({ type: 'game:approve_fast_search' });
+  await host.waitPhase('BRIEFING', 30000);
+  assert.equal(host.state!.caseEngine, 'fast');
+  assert.equal(host.state!.aiFailure, null);
+  assert.ok(host.state!.caseData, 'procedural case generated after approval');
+  assert.ok(
+    host.state!.notice?.includes('البحث السريع'),
+    `approval notice present: ${host.state!.notice}`
   );
   host.close();
+  guest.close();
+});
+
+test('starting AI without a configured key surfaces the decision message instead of switching engines', { timeout: 60000 }, async (t) => {
+  const server = await startServer(); // GEMINI_API_KEY is empty by default
+  t.after(() => server.stop());
+  const host = await createRoom(server.port, 'المضيف');
+  host.send({ type: 'game:start' }); // engine defaults to ai, no key configured
+  await waitAiFailure(host);
+  assert.equal(host.state!.phase, 'LOBBY');
+  assert.equal(host.state!.caseEngine, 'ai');
+  assert.ok(
+    host.state!.aiFailure!.message.includes('مفتاح'),
+    `no-key reason: ${host.state!.aiFailure!.message}`
+  );
+  host.send({ type: 'game:approve_fast_search' });
+  await host.waitPhase('BRIEFING', 30000);
+  assert.equal(host.state!.caseEngine, 'fast');
+  host.close();
+});
+
+test('host migration during a pending AI decision lets the new host approve fast search', { timeout: 180000 }, async (t) => {
+  const server = await startServer({ GEMINI_API_KEY: 'dummy-invalid-key-for-fallback-test' });
+  t.after(() => server.stop());
+  const host = await createRoom(server.port, 'المضيف');
+  const guest = await joinRoom(server.port, host.state!.code, 'الوريثة');
+  await host.waitFor(
+    () => host.state!.players.filter((p) => !p.isBot).length === 2,
+    'two humans seated'
+  );
+  host.send({ type: 'game:start' });
+  await waitAiFailure(host);
+
+  host.close();
+  await guest.waitFor(
+    () => guest.state!.players.find((p) => p.id === guest.playerId)?.isHost === true,
+    'guest inherited host seat',
+    10000
+  );
+  assert.ok(guest.state!.aiFailure, 'decision state survives host migration');
+
+  guest.send({ type: 'game:approve_fast_search' });
+  await guest.waitPhase('BRIEFING', 30000);
+  assert.equal(guest.state!.caseEngine, 'fast');
+  assert.equal(guest.state!.aiFailure, null);
+  guest.close();
+});
+
+test('AI failure on rematch awaits host decision instead of auto-switching', { timeout: 180000 }, async (t) => {
+  const server = await startServer({ GEMINI_API_KEY: 'dummy-invalid-key-for-fallback-test' });
+  t.after(() => server.stop());
+  const host = await createRoom(server.port, 'المضيف');
+  const guest = await joinRoom(server.port, host.state!.code, 'ضيفة');
+  const clients = [host, guest];
+  await host.waitFor(
+    () => host.state!.players.filter((p) => !p.isBot).length === 2,
+    'two humans seated'
+  );
+
+  // Play a quick fast game to resolution.
+  await startFastGame(host);
+  for (const c of clients) c.send({ type: 'game:ready_investigate' });
+  await host.waitPhase('INVESTIGATION');
+  for (let round = 1; round <= 6; round++) {
+    for (const c of clients) c.send({ type: 'round:ready_advance' });
+    if (round < 6) {
+      await host.waitFor(() => host.state!.round === round + 1, `round ${round + 1}`);
+    }
+  }
+  await host.waitPhase('ACCUSATION');
+  const suspectId = host.state!.caseData!.suspects[0].id;
+  const weapon = host.state!.caseData!.candidateWeapons[0];
+  const motive = host.state!.caseData!.candidateMotives[0];
+  for (const c of clients) c.send({ type: 'game:accuse', culpritId: suspectId, weapon, motive });
+  await host.waitPhase('RESOLUTION');
+
+  // Rematch with AI creative generation: failure must park in the decision
+  // state on the resolution screen, keeping the previous results visible.
+  host.send({ type: 'room:set_engine', engine: 'ai' });
+  host.send({ type: 'game:play_again' });
+  await waitAiFailure(host);
+  assert.equal(host.state!.phase, 'RESOLUTION');
+  assert.equal(host.state!.aiFailure!.source, 'rematch');
+  assert.equal(host.state!.caseEngine, 'ai');
+  assert.ok(host.state!.resolution, 'previous resolution still visible during decision');
+
+  host.send({ type: 'game:approve_fast_search' });
+  await host.waitPhase('BRIEFING', 30000);
+  assert.equal(host.state!.caseEngine, 'fast');
+  assert.equal(host.state!.aiFailure, null);
+  assert.ok(host.state!.caseData, 'new procedural case after approval');
+  host.close();
+  guest.close();
 });

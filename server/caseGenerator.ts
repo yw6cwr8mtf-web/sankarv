@@ -38,22 +38,45 @@ function getAiClient(): GoogleGenAI | null {
   });
 }
 
+/**
+ * Maps any AI failure to a short Arabic reason category for players.
+ * Raw provider errors, status payloads, and secrets never reach clients.
+ */
 export function formatAiError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || '');
   if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
-    return 'خادم الذكاء الاصطناعي يشهد ضغطاً مؤقتاً (503). يمكنك إعادة المحاولة أو التبديل إلى المحرك السريع الفوري.';
+    return 'خادم الذكاء الاصطناعي يشهد ضغطًا مؤقتًا الآن.';
   }
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
-    return 'تم تجاوز حد الطلبات المؤقت لمفتاح الذكاء الاصطناعي. يمكنك التبديل إلى المحرك السريع الفوري أو مراجعة الحصة.';
+    return 'تم تجاوز حد الطلبات المؤقت لمفتاح الذكاء الاصطناعي.';
   }
   if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
-    return 'تعذر التحقق من صلاحية مفتاح الذكاء الاصطناعي في الإعدادات (Settings > Secrets).';
+    return 'تعذر التحقق من صلاحية مفتاح الذكاء الاصطناعي.';
   }
   if (raw.includes('انتهت مهلة')) {
-    return raw;
+    return 'انتهت مهلة الاتصال بنموذج توليد القضايا.';
   }
-  return 'تعذر توليد القضية عبر الذكاء الاصطناعي حالياً. يرجى المحاولة مرة أخرى أو استخدام المحرك السريع.';
+  if (
+    raw.includes('بيانات صالحة') ||
+    raw.includes('بيانات غير صالحة') ||
+    raw.includes('غير مكتمل') ||
+    raw.includes('عدالة')
+  ) {
+    return 'أرجع نموذج الذكاء الاصطناعي قضية غير صالحة أو غير عادلة الحل.';
+  }
+  return 'تعذر توليد القضية عبر الذكاء الاصطناعي حاليًا.';
 }
+
+/** AI case generation failed; carries only an Arabic reason category. */
+export class AiCaseGenerationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AiCaseGenerationError';
+  }
+}
+
+export const AI_NO_KEY_MESSAGE =
+  'التأليف الإبداعي غير متاح حاليًا لأنه لا يوجد مفتاح ذكاء اصطناعي مُعدّ على الخادم. يمكنك الموافقة على البحث السريع للمتابعة فورًا.';
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: NodeJS.Timeout;
@@ -106,37 +129,34 @@ const CASE_ARCHETYPES = [
 
 export interface GeneratedCase {
   caseData: CaseSecret;
-  /** Arabic notice for the room when the AI path fell back to procedural generation. */
-  notice: string | null;
 }
 
-export const AI_FALLBACK_NOTICE =
-  'تعذر توليد القضية بالذكاء الاصطناعي، فبدأت القضية تلقائيًا بالمحرك الإجرائي السريع. اللعبة مستمرة دون انقطاع.';
-
 /**
- * Runs an AI case generator and falls back to the procedural engine on ANY
- * failure (timeout, API error, bad JSON, unfair/invalid payload). Exported
- * separately so tests can inject failures without network calls.
+ * Runs an AI case generator and enforces case fairness (validate, repair,
+ * re-validate). ANY failure — provider error, timeout, invalid payload, or
+ * a case still unfair after repair — throws AiCaseGenerationError with an
+ * Arabic reason category. It never substitutes a procedural case: switching
+ * to fast search is the host's explicit decision. Exported separately so
+ * tests can inject failures without network calls.
  */
-export async function generateCaseWithFallback(
-  aiGenerate: () => Promise<CaseSecret>,
-  settingKey: SettingKey,
-  previousSignatures: Set<string>,
-  difficulty: GameDifficulty = 'classic'
-): Promise<GeneratedCase> {
+export async function generateAiCaseWithValidation(
+  aiGenerate: () => Promise<CaseSecret>
+): Promise<CaseSecret> {
+  let caseData: CaseSecret;
   try {
-    const caseData = await aiGenerate();
-    const report = validateCaseFairness(caseData);
-    if (!report.ok) {
-      repairCaseFairness(caseData);
-    }
-    return { caseData, notice: null };
-  } catch {
-    return {
-      caseData: generateProceduralCase(settingKey, previousSignatures, Math.random, difficulty),
-      notice: AI_FALLBACK_NOTICE,
-    };
+    caseData = await aiGenerate();
+  } catch (err) {
+    throw new AiCaseGenerationError(formatAiError(err));
   }
+  if (!validateCaseFairness(caseData).ok) {
+    repairCaseFairness(caseData);
+    if (!validateCaseFairness(caseData).ok) {
+      throw new AiCaseGenerationError(
+        'أرجع نموذج الذكاء الاصطناعي قضية غير صالحة أو غير عادلة الحل.'
+      );
+    }
+  }
+  return caseData;
 }
 
 export async function generateDynamicCase(
@@ -148,23 +168,18 @@ export async function generateDynamicCase(
   if (engine === 'fast') {
     return {
       caseData: generateProceduralCase(settingKey, previousSignatures, Math.random, difficulty),
-      notice: null,
     };
   }
   const ai = getAiClient();
   if (!ai) {
-    return {
-      caseData: generateProceduralCase(settingKey, previousSignatures, Math.random, difficulty),
-      notice: null,
-    };
+    // No configured key: surface the host decision instead of silently
+    // switching engines.
+    throw new AiCaseGenerationError(AI_NO_KEY_MESSAGE);
   }
-
-  return generateCaseWithFallback(
-    () => generateAiCase(ai, settingKey, previousSignatures),
-    settingKey,
-    previousSignatures,
-    difficulty
+  const caseData = await generateAiCaseWithValidation(() =>
+    generateAiCase(ai, settingKey, previousSignatures)
   );
+  return { caseData };
 }
 
 async function generateAiCase(

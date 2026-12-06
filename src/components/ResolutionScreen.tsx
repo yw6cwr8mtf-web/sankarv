@@ -7,6 +7,7 @@ import type {
   RoomPublicState,
 } from '../shared/types';
 import { SuspectPortrait } from './SuspectPortrait';
+import { AiFailureDecision } from './AiFailureDecision';
 import { soundFx } from '../utils/sound';
 
 interface ResolutionScreenProps {
@@ -20,6 +21,8 @@ interface ResolutionScreenProps {
   onToggleMute: () => void;
   onOpenHelp: () => void;
   onPlayAgain: () => void;
+  onRetryAiGeneration: () => void;
+  onApproveFastSearch: () => void;
   onLeaveRoom: () => void;
 }
 
@@ -34,6 +37,8 @@ export function ResolutionScreen({
   onToggleMute,
   onOpenHelp,
   onPlayAgain,
+  onRetryAiGeneration,
+  onApproveFastSearch,
   onLeaveRoom,
 }: ResolutionScreenProps) {
   useEffect(() => {
@@ -290,6 +295,17 @@ export function ResolutionScreen({
           </section>
         )}
 
+        {room.aiFailure && (
+          <AiFailureDecision
+            failure={room.aiFailure}
+            isHost={currentPlayer.isHost}
+            isGenerating={room.isGenerating}
+            connected={connected}
+            onRetryAiGeneration={onRetryAiGeneration}
+            onApproveFastSearch={onApproveFastSearch}
+          />
+        )}
+
         {/* Replay Actions */}
         <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-3 sm:gap-4 pt-2">
           <button
@@ -304,7 +320,7 @@ export function ResolutionScreen({
             <button
               type="button"
               data-start="true"
-              disabled={room.isGenerating || !connected}
+              disabled={room.isGenerating || !connected || room.aiFailure !== null}
               onClick={() => {
                 soundFx.playClick();
                 onPlayAgain();

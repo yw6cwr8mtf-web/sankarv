@@ -210,6 +210,23 @@ export interface ResolutionSummary {
   timeline: TimelineEntry[];
 }
 
+/**
+ * Pending host decision after AI creative case generation failed at game
+ * start or rematch. While set, the game does not start and the engine is
+ * never switched automatically: the host must retry AI generation or
+ * explicitly approve fast (procedural) search.
+ */
+export interface AiGenerationFailure {
+  /** Short Arabic reason category (never raw provider errors or secrets). */
+  message: string;
+  /** Whether the host may retry AI generation (always true today). */
+  canRetry: boolean;
+  /** Whether the failed generation was for the first game or a rematch. */
+  source: 'start' | 'rematch';
+  /** How many AI generation attempts have failed in a row. */
+  attempts: number;
+}
+
 export interface RoomPublicState {
   code: string;
   theme: CaseTheme;
@@ -226,8 +243,10 @@ export interface RoomPublicState {
   resolution: ResolutionSummary | null;
   isGenerating: boolean;
   error: string | null;
-  /** Non-blocking Arabic notice (e.g. AI fell back to the procedural engine). */
+  /** Non-blocking Arabic notice (e.g. the host approved fast search). */
   notice: string | null;
+  /** Set while the room awaits the host's retry/approve decision after an AI generation failure. */
+  aiFailure: AiGenerationFailure | null;
   /** Epoch ms when the current phase auto-advances; null when no timer runs. */
   phaseEndsAt: number | null;
   /** Full duration of the current phase timer in ms (for progress display). */
@@ -253,7 +272,9 @@ export type ClientEvent =
   | { type: 'game:extend_time' }
   | { type: 'chat:send'; text: string }
   | { type: 'game:accuse'; culpritId: string; weapon: string; motive: string }
-  | { type: 'game:play_again' };
+  | { type: 'game:play_again' }
+  | { type: 'game:retry_ai_generation' }
+  | { type: 'game:approve_fast_search' };
 
 export type ServerEvent =
   | {
