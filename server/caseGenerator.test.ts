@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeAiCasePayload } from './caseGenerator';
+import {
+  generateCaseWithFallback,
+  normalizeAiCasePayload,
+  suspectReplyWithFallback,
+} from './caseGenerator';
+import { validateCaseFairness } from './caseFairness';
 import type { SettingKey } from '../src/shared/types';
 
 test('normalizeAiCasePayload guarantees 18 clues (3 per round across 6 rounds), 6 twists, 4 weapons/motives, and unresolvedDoubt for all 6 settings', () => {
@@ -47,4 +52,81 @@ test('normalizeAiCasePayload guarantees 18 clues (3 per round across 6 rounds), 
     assert.ok(normalized.unresolvedDoubt.length > 20);
     assert.ok(normalized.fullSolution.length > 20);
   }
+});
+
+test('normalizeAiCasePayload repairs unfair payloads so the case is solvable', () => {
+  const unfair = {
+    culpritId: 'suspect-3',
+    trueWeapon: 'حبل حريري',
+    trueMotive: 'سرقة الميراث',
+    candidateWeapons: ['حبل حريري'],
+    candidateMotives: ['سرقة الميراث'],
+    suspects: [
+      { id: 'suspect-1', name: 'سارة', isCulprit: false },
+      { id: 'suspect-2', name: 'كريم', isCulprit: false },
+      { id: 'suspect-3', name: 'منى', isCulprit: true },
+      { id: 'suspect-4', name: 'علي', isCulprit: false },
+    ],
+    clues: Array.from({ length: 18 }, (_, i) => ({
+      id: `c${i + 1}`,
+      title: `دليل ${i + 1}`,
+      category: 'scene',
+      roundAvailable: Math.floor(i / 3) + 1,
+      detail: 'تفصيل غامض لا يشير إلى أحد.',
+    })),
+    twists: [],
+  };
+  const normalized = normalizeAiCasePayload(unfair, 'manor');
+  const report = validateCaseFairness(normalized);
+  assert.equal(report.ok, true, report.issues.join('؛ '));
+});
+
+test('generateCaseWithFallback returns a procedural case with an Arabic notice when AI fails', async () => {
+  const result = await generateCaseWithFallback(
+    async () => {
+      throw new Error('API_KEY_INVALID');
+    },
+    'train',
+    new Set()
+  );
+  assert.equal(result.caseData.suspects.length, 4);
+  assert.equal(result.caseData.clues.length, 18);
+  assert.ok(result.notice && result.notice.length > 10);
+  assert.equal(validateCaseFairness(result.caseData).ok, true);
+});
+
+test('generateCaseWithFallback passes through a healthy AI case without a notice', async () => {
+  const healthy = normalizeAiCasePayload(
+    {
+      culpritId: 'suspect-1',
+      trueWeapon: 'سم خاص',
+      trueMotive: 'الانتقام',
+      suspects: [
+        { id: 'suspect-1', name: 'أ', isCulprit: true },
+        { id: 'suspect-2', name: 'ب', isCulprit: false },
+        { id: 'suspect-3', name: 'ج', isCulprit: false },
+        { id: 'suspect-4', name: 'د', isCulprit: false },
+      ],
+      clues: [],
+      twists: [],
+    },
+    'yacht'
+  );
+  const result = await generateCaseWithFallback(async () => healthy, 'yacht', new Set());
+  assert.equal(result.caseData, healthy);
+  assert.equal(result.notice, null);
+});
+
+test('suspectReplyWithFallback falls back procedurally on AI failure or empty replies', async () => {
+  const onThrow = await suspectReplyWithFallback(
+    async () => {
+      throw new Error('503');
+    },
+    () => 'إجابة إجرائية'
+  );
+  assert.equal(onThrow, 'إجابة إجرائية');
+  const onEmpty = await suspectReplyWithFallback(async () => '   ', () => 'إجابة إجرائية');
+  assert.equal(onEmpty, 'إجابة إجرائية');
+  const onOk = await suspectReplyWithFallback(async () => 'إجابة ذكية', () => 'إجابة إجرائية');
+  assert.equal(onOk, 'إجابة ذكية');
 });

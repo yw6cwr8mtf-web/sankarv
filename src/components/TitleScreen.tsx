@@ -8,6 +8,7 @@ interface TitleScreenProps {
   onCreateRoom: (playerName: string) => void;
   onJoinRoom: (roomCode: string, playerName: string) => void;
   onClearError: () => void;
+  onOpenHelp: () => void;
 }
 
 export function TitleScreen({
@@ -17,6 +18,7 @@ export function TitleScreen({
   onCreateRoom,
   onJoinRoom,
   onClearError,
+  onOpenHelp,
 }: TitleScreenProps) {
   const [mode, setMode] = useState<'create' | 'join'>(
     initialRoomCode ? 'join' : 'create'
@@ -93,7 +95,7 @@ export function TitleScreen({
                 ملف الجريمة
               </h1>
               <p className="mt-1 text-xs sm:text-sm text-[#B8B0A0]">
-                تحقيق جماعي غامض من ٢ إلى ٤ لاعبين — قضية جديدة في كل مرة
+                تحقيق جماعي غامض من ١ إلى ٤ لاعبين — قضية جديدة في كل مرة، ويمكنك اللعب منفردًا مع محققين آليين
               </p>
             </div>
           </div>
@@ -215,13 +217,47 @@ export function TitleScreen({
               </p>
             )}
           </form>
+
+          {/* How to play in 4 steps */}
+          <section
+            aria-label="كيفية اللعب في أربع خطوات"
+            className="rounded-xl border border-[#2A303E] bg-[#14171F]/95 p-4 sm:p-5 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <h2 className="text-base font-bold text-[#F4EFE6]">كيف تلعب؟</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.playClick();
+                  onOpenHelp();
+                }}
+                className="min-h-[40px] rounded-lg border border-[#C89B3C]/50 px-3 py-1.5 text-sm font-semibold text-[#E8C97A] hover:bg-[#C89B3C]/10"
+              >
+                شرح مفصّل
+              </button>
+            </div>
+            <ol className="grid grid-cols-1 gap-2 text-sm leading-relaxed text-[#D8D2C2] sm:grid-cols-2">
+              <li className="rounded-lg bg-white/5 p-3">
+                <strong className="text-[#E8C97A]">١) اجمع فريقك:</strong> أنشئ غرفة وشارك الرابط، أو العب منفردًا مع محققين آليين.
+              </li>
+              <li className="rounded-lg bg-white/5 p-3">
+                <strong className="text-[#E8C97A]">٢) حقّق ٦ جولات:</strong> افحص الأدلة واستجوب المشتبه بهم بنقاط تحقيق محدودة.
+              </li>
+              <li className="rounded-lg bg-white/5 p-3">
+                <strong className="text-[#E8C97A]">٣) شارك وناقش:</strong> الأدلة المشتركة تمنحك نقاطًا وتكشف تناقضات الإفادات.
+              </li>
+              <li className="rounded-lg bg-white/5 p-3">
+                <strong className="text-[#E8C97A]">٤) اتهم قبل الوقت:</strong> حدّد القاتل والأداة والدافع، واجمع الجوائز عبر القضايا.
+              </li>
+            </ol>
+          </section>
         </div>
       </div>
 
       {/* Flat Single-Line Control & Rules Hint */}
       <footer className="relative z-10 mx-auto w-full max-w-6xl px-4 pb-5 sm:px-6 sm:pb-6 lg:px-12 pb-safe">
         <p className="text-xs leading-relaxed text-[#9A9386]">
-          ٢ إلى ٤ لاعبين · تتغير القصة والقاتل والدافع في كل جولة · فحص الأدلة والاستجواب · تصويت جماعي
+          ١ إلى ٤ لاعبين (مع محققين آليين عند الحاجة) · تتغير القصة والقاتل والدافع في كل جولة · فحص الأدلة والاستجواب · اتهام نهائي وجوائز
         </p>
       </footer>
     </main>

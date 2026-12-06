@@ -4,6 +4,15 @@ import {
   answerProceduralInterrogation,
   generateProceduralCase,
 } from './proceduralEngine';
+import { validateCaseFairness } from './caseFairness';
+
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
 
 test('generateProceduralCase generates a complete 6-round case for each of the 6 settings', () => {
   for (const setting of ['manor', 'train', 'yacht', 'museum', 'hotel', 'observatory'] as const) {
@@ -38,6 +47,38 @@ test('generateProceduralCase varies stories across consecutive runs', () => {
     titles.add(`${c.victimName}|${culprit.name}|${c.trueWeapon}`);
   }
   assert.equal(titles.size >= 4, true);
+});
+
+test('procedural cases are fair (solvable) across many seeds and all difficulties', () => {
+  const settings = ['manor', 'train', 'yacht', 'museum', 'hotel', 'observatory'] as const;
+  const difficulties = ['relaxed', 'classic', 'hard'] as const;
+  for (const difficulty of difficulties) {
+    for (let seed = 1; seed <= 12; seed++) {
+      const mystery = generateProceduralCase(
+        settings[seed % settings.length],
+        new Set(),
+        seededRandom(seed * 7919),
+        difficulty
+      );
+      const report = validateCaseFairness(mystery);
+      assert.equal(report.ok, true, `${difficulty}/seed ${seed}: ${report.issues.join('؛ ')}`);
+      // The culprit must not be named in every late clue (no railroad).
+      const culprit = mystery.suspects.find((s) => s.isCulprit)!;
+      const lateNaming = mystery.clues.filter(
+        (c) => c.roundAvailable >= 4 && c.detail.includes(culprit.name)
+      ).length;
+      assert.equal(lateNaming <= 6, true);
+    }
+  }
+});
+
+test('procedural clue titles vary across seeds', () => {
+  const titleSets = new Set<string>();
+  for (let seed = 1; seed <= 8; seed++) {
+    const mystery = generateProceduralCase('manor', new Set(), seededRandom(seed * 104729));
+    titleSets.add(mystery.clues.map((c) => c.title).join('|'));
+  }
+  assert.equal(titleSets.size >= 3, true);
 });
 
 test('answerProceduralInterrogation handles preset and custom questions', () => {

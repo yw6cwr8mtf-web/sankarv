@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  areAllActivePlayersAccused,
   assignDetectiveRole,
   buildResolutionSummary,
   canInspectClue,
   canStartGame,
+  emptyCaseStats,
   evaluateAccusation,
   generateRoomCode,
   getNextRoundTransition,
@@ -12,6 +14,7 @@ import {
   projectCaseForPlayer,
   resolveSettingKey,
   sanitizePlayerName,
+  validateAccusationValues,
   validateRoomJoin,
 } from './rules';
 import type { CaseSecret, PlayerInfo } from '../shared/types';
@@ -27,6 +30,10 @@ function makePlayer(overrides: Partial<PlayerInfo> = {}): PlayerInfo {
     actionPoints: 2,
     ready: false,
     hasAccused: false,
+    isBot: false,
+    caseScore: 0,
+    totalScore: 0,
+    rolePerkUsed: false,
     ...overrides,
   };
 }
@@ -109,6 +116,8 @@ test('sanitizePlayerName and normalizeRoomCode clean inputs properly', () => {
   assert.equal(sanitizePlayerName('   سارة   أحمد  '), 'سارة أحمد');
   assert.equal(normalizeRoomCode('ab-c123!'), 'ABC123');
   assert.equal(generateRoomCode(() => 0).length, 6);
+  assert.equal(sanitizePlayerName('<script>أحمد</script>').includes('<'), false);
+  assert.equal(sanitizePlayerName('أحمد\u0007').includes('\u0007'), false);
 });
 
 test('validateRoomJoin enforces 2-4 player limit, lobby phase, and unique names', () => {
@@ -159,9 +168,15 @@ test('canStartGame requires 2 to 4 connected players and non-generating state', 
     canStartGame([makePlayer({ id: 'p1' }), makePlayer({ id: 'p2' })], true),
     false
   );
+  // With bots enabled a single connected human can start (bots fill seats).
+  assert.equal(canStartGame([makePlayer({ id: 'p1' })], false, true), true);
+  assert.equal(
+    canStartGame([makePlayer({ id: 'p1', isBot: true })], false, true),
+    false
+  );
 });
 
-test('canInspectClue enforces action points, round unlock, and single discovery', () => {
+test('canInspectClue enforces action points, round unlock, and private re-reads', () => {
   const player = makePlayer({ actionPoints: 1 });
   assert.equal(
     canInspectClue({
@@ -190,6 +205,35 @@ test('canInspectClue enforces action points, round unlock, and single discovery'
     }).ok,
     false
   );
+  // A clue discovered by a teammate can be privately re-read for 1 AP...
+  assert.equal(
+    canInspectClue({
+      player,
+      clue: { roundAvailable: 1, discoveredById: 'p2', viewedByViewer: false },
+      currentRound: 1,
+      phase: 'INVESTIGATION',
+    }).ok,
+    true
+  );
+  // ...but not twice, and the discoverer cannot re-read their own clue.
+  assert.equal(
+    canInspectClue({
+      player,
+      clue: { roundAvailable: 1, discoveredById: 'p2', viewedByViewer: true },
+      currentRound: 1,
+      phase: 'INVESTIGATION',
+    }).ok,
+    false
+  );
+  assert.equal(
+    canInspectClue({
+      player,
+      clue: { roundAvailable: 1, discoveredById: 'p1' },
+      currentRound: 1,
+      phase: 'INVESTIGATION',
+    }).ok,
+    false
+  );
 });
 
 test('projectCaseForPlayer hides culprit secrets and unshared clue details from teammates', () => {
@@ -207,6 +251,62 @@ test('projectCaseForPlayer hides culprit secrets and unshared clue details from 
   assert.equal(forP2.clues[1].detail !== null, true);
   assert.equal(forP2.activeTwists.length, 1);
   assert.equal('culpritId' in forP2, false);
+});
+
+test('projectCaseForPlayer never leaks future clue titles, hints, or details', () => {
+  const secret = makeSampleCase();
+  const clueMap = new Map([
+    ['c1', { discoveredById: null, discoveredByName: null, shared: false }],
+    ['c2', { discoveredById: null, discoveredByName: null, shared: false }],
+  ]);
+  const round1 = projectCaseForPlayer(secret, clueMap, 'p1', 1);
+  const future = round1.clues[1];
+  assert.equal(future.locked, true);
+  assert.notEqual(future.title, 'دفتر حسابات');
+  assert.notEqual(future.locationHint, 'الخزنة');
+  assert.equal(future.detail, null);
+  assert.equal(JSON.stringify(round1).includes('يثبت اختلاس فريد'), false);
+
+  // Private view: p2 paid to read c1 privately, so the detail is visible to p2 only.
+  const viewedMap = new Map([
+    ['c1', { discoveredById: 'p1', discoveredByName: 'طارق', shared: false, viewedBy: ['p2'] }],
+  ]);
+  const forP2 = projectCaseForPlayer(secret, viewedMap, 'p2', 1);
+  assert.equal(forP2.clues[0].detail !== null, true);
+  assert.equal(forP2.clues[0].viewedByMe, true);
+});
+
+test('validateAccusationValues rejects values outside the case candidates', () => {
+  const secret = makeSampleCase();
+  assert.equal(
+    validateAccusationValues({ culpritId: 's2', weapon: 'سم في الشاي', motive: 'تغطية الاختلاس' }, secret).ok,
+    true
+  );
+  assert.equal(
+    validateAccusationValues({ culpritId: 'suspect-999', weapon: 'سم في الشاي', motive: 'تغطية الاختلاس' }, secret).ok,
+    false
+  );
+  assert.equal(
+    validateAccusationValues({ culpritId: 's2', weapon: 'سلاح وهمي', motive: 'تغطية الاختلاس' }, secret).ok,
+    false
+  );
+});
+
+test('areAllActivePlayersAccused ignores disconnected players', () => {
+  assert.equal(
+    areAllActivePlayersAccused([
+      makePlayer({ id: 'p1', hasAccused: true }),
+      makePlayer({ id: 'p2', hasAccused: false, connected: false }),
+    ]),
+    true
+  );
+  assert.equal(
+    areAllActivePlayersAccused([
+      makePlayer({ id: 'p1', hasAccused: true }),
+      makePlayer({ id: 'p2', hasAccused: false }),
+    ]),
+    false
+  );
 });
 
 test('getNextRoundTransition advances rounds 1->2->3->4->5->6->ACCUSATION', () => {
@@ -242,6 +342,48 @@ test('evaluateAccusation and buildResolutionSummary score players and determine 
   assert.equal(summary.playerResults[0].score, 100);
   assert.equal(summary.playerResults[1].score, 0);
   assert.equal(summary.unresolvedDoubt.length > 0, true);
+});
+
+test('buildResolutionSummary adds investigation points, speed bonus, awards, and timeline', () => {
+  const secret = makeSampleCase();
+  const players = [
+    makePlayer({ id: 'p1', name: 'طارق', totalScore: 50 }),
+    makePlayer({ id: 'p2', name: 'سارة', isHost: false }),
+  ];
+  const stats = new Map([
+    ['p1', { ...emptyCaseStats(), discoveries: 3, shares: 2, interrogations: 2, interrogationShares: 1 }],
+    ['p2', { ...emptyCaseStats(), discoveries: 1 }],
+  ]);
+  const summary = buildResolutionSummary(
+    secret,
+    [
+      {
+        playerId: 'p1',
+        culpritId: 's2',
+        weapon: 'سم في الشاي',
+        motive: 'تغطية الاختلاس',
+        submittedAt: 1000,
+        timeLeftMs: 60000,
+      },
+      { playerId: 'p2', culpritId: 's1', weapon: 'خنجر فضي', motive: 'الابتزاز' },
+    ],
+    players,
+    stats,
+    120000
+  );
+  const p1 = summary.playerResults[0];
+  assert.equal(p1.breakdown.discovery, 30);
+  assert.equal(p1.breakdown.sharing, 16);
+  assert.equal(p1.breakdown.interrogation, 6);
+  assert.equal(p1.breakdown.accusation, 100);
+  assert.equal(p1.breakdown.speed, 8); // half the timer left -> ~half of 15
+  assert.equal(p1.score, 160);
+  assert.equal(p1.totalScore, 210);
+  assert.equal(summary.playerResults[1].score, 10);
+  assert.equal(summary.awards.some((a) => a.title === 'عين الصقر' && a.playerId === 'p1'), true);
+  assert.equal(summary.awards.some((a) => a.title === 'الحكم الصائب' && a.playerId === 'p1'), true);
+  assert.equal(summary.timeline.length, 2); // one twist + final truth
+  assert.equal(summary.timeline[1].title, 'كشف الحقيقة');
 });
 
 test('resolveSettingKey and assignDetectiveRole return valid values', () => {

@@ -3,6 +3,7 @@ import type {
   CaseEngine,
   CaseSecret,
   ClueSecret,
+  GameDifficulty,
   SettingKey,
   SuspectSecret,
   TwistEvent,
@@ -11,8 +12,14 @@ import {
   answerProceduralInterrogation,
   generateProceduralCase,
 } from './proceduralEngine';
+import { repairCaseFairness, validateCaseFairness } from './caseFairness';
 
-const MODEL_NAME = 'gemini-4-hydrogen';
+/**
+ * Default Gemini model. Verified against the live Gemini catalogue on
+ * 2026-12-06: `gemini-4-hydrogen` is a valid GA model id. Override with
+ * the GEMINI_MODEL environment variable without a code change.
+ */
+export const MODEL_NAME = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
 
 export function hasConfiguredAiKey(): boolean {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -97,18 +104,74 @@ const CASE_ARCHETYPES = [
   'تصفية حساب قديم بين شركاء سفر',
 ];
 
+export interface GeneratedCase {
+  caseData: CaseSecret;
+  /** Arabic notice for the room when the AI path fell back to procedural generation. */
+  notice: string | null;
+}
+
+export const AI_FALLBACK_NOTICE =
+  'تعذر توليد القضية بالذكاء الاصطناعي، فبدأت القضية تلقائيًا بالمحرك الإجرائي السريع. اللعبة مستمرة دون انقطاع.';
+
+/**
+ * Runs an AI case generator and falls back to the procedural engine on ANY
+ * failure (timeout, API error, bad JSON, unfair/invalid payload). Exported
+ * separately so tests can inject failures without network calls.
+ */
+export async function generateCaseWithFallback(
+  aiGenerate: () => Promise<CaseSecret>,
+  settingKey: SettingKey,
+  previousSignatures: Set<string>,
+  difficulty: GameDifficulty = 'classic'
+): Promise<GeneratedCase> {
+  try {
+    const caseData = await aiGenerate();
+    const report = validateCaseFairness(caseData);
+    if (!report.ok) {
+      repairCaseFairness(caseData);
+    }
+    return { caseData, notice: null };
+  } catch {
+    return {
+      caseData: generateProceduralCase(settingKey, previousSignatures, Math.random, difficulty),
+      notice: AI_FALLBACK_NOTICE,
+    };
+  }
+}
+
 export async function generateDynamicCase(
   settingKey: SettingKey,
   previousSignatures: Set<string>,
-  engine: CaseEngine = 'ai'
-): Promise<CaseSecret> {
+  engine: CaseEngine = 'ai',
+  difficulty: GameDifficulty = 'classic'
+): Promise<GeneratedCase> {
   if (engine === 'fast') {
-    return generateProceduralCase(settingKey, previousSignatures);
+    return {
+      caseData: generateProceduralCase(settingKey, previousSignatures, Math.random, difficulty),
+      notice: null,
+    };
   }
   const ai = getAiClient();
   if (!ai) {
-    return generateProceduralCase(settingKey, previousSignatures);
+    return {
+      caseData: generateProceduralCase(settingKey, previousSignatures, Math.random, difficulty),
+      notice: null,
+    };
   }
+
+  return generateCaseWithFallback(
+    () => generateAiCase(ai, settingKey, previousSignatures),
+    settingKey,
+    previousSignatures,
+    difficulty
+  );
+}
+
+async function generateAiCase(
+  ai: GoogleGenAI,
+  settingKey: SettingKey,
+  previousSignatures: Set<string>
+): Promise<CaseSecret> {
 
   const archetype =
     CASE_ARCHETYPES[Math.floor(Math.random() * CASE_ARCHETYPES.length)];
@@ -124,8 +187,12 @@ ${avoidList ? `- تجنب تكرار: ${avoidList}` : ''}
 اجعل كل جملة موجزة ومشوقة (١٠-١٨ كلمة) مع الالتزام الصارم:
 - 4 مشتبهين (suspect-1 إلى suspect-4)، واحد فقط isCulprit: true، وللأبرياء أسرار وتصرفات مريبة تضلل المحققين.
 - 18 دليلاً (clue-1 إلى clue-18): 3 أدلة لكل جولة من الجولة 1 إلى الجولة 6، فئاتها فقط "scene" أو "forensic" أو "records".
-- 6 تطورات عنيفة تقلب القصة (twists) من الجولة 1 إلى الجولة 6 (كل جولة فيها حدث يقلب الشكوك: أدلة مزروعة، ابتزاز متبادل، خيانة، وتضليل)، وفي الجولة 6 حدث يترك شكاً حقيقياً يمنع الوصول ليقين 100% (بصمة مجهولة/دقائق مفقودة/احتمال شريك خفي).
-- حقل unresolvedDoubt يشرح في جملتين لماذا تبقى الحقيقة الكاملة غير مكتملة رغم ترجيح القاتل.
+- 6 تطورات عنيفة تقلب القصة (twists) من الجولة 1 إلى الجولة 6 (كل جولة فيها حدث يقلب الشكوك: أدلة مزروعة، ابتزاز متبادل، خيانة، وتضليل).
+- عدالة القضية إلزامية: بحلول الجولة 6 يجب أن تحسم الأدلة المكتشفة هوية القاتل وأداة الجريمة والدافع حسمًا منطقيًا؛ الشك المتبقي يخص فقط احتمال شريك أو تفصيلًا جانبيًا، ولا يجوز أن يمنع تحديد القاتل.
+- يجب أن تدين القاتل ثلاثة أدلة على الأقل: تناقض في حجة غيابه، وأثر يربطه بأداة الجريمة، وسجل يربطه بالدافع.
+- يجب أن يحصل كل مشتبه به بريء على دليل تبرئة واحد على الأقل بحلول الجولة 6 (كاميرا أو سجل دخول أو شهادة تثبت بعده عن مسرح الجريمة).
+- لا يجوز أن يناقض أي دليل الحل الحقيقي (culpritId وtrueWeapon وtrueMotive).
+- حقل unresolvedDoubt يشرح في جملتين الشك الجانبي المتبقي (شريك محتمل أو تفصيل غامض) دون التشكيك في هوية القاتل.
 - 4 أسلحة مرشحة (أحدها trueWeapon) و4 دوافع مرشحة (أحدها trueMotive).
 - لكل مشتبه به 3 أسئلة مقترحة و3 إجابات مقابلة.`;
 
@@ -244,7 +311,12 @@ ${avoidList ? `- تجنب تكرار: ${avoidList}` : ''}
     throw new Error('لم يُرجع نموذج الذكاء الاصطناعي بيانات صالحة للقضية.');
   }
 
-  const parsed = JSON.parse(rawText);
+  let parsed: Record<string, any>;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('أرجع نموذج الذكاء الاصطناعي بيانات غير صالحة للقضية.');
+  }
   return normalizeAiCasePayload(parsed, settingKey);
 }
 
@@ -414,7 +486,7 @@ export function normalizeAiCasePayload(
 
   const fallbackSolution = `ترجّح القرائن أن ${culprit.name} (${culprit.title}) ارتكب الجريمة مستخدماً (${trueWeapon}) بدافع (${trueMotive}) رغم محاولة التضليل.`;
 
-  return {
+  return repairCaseFairness({
     caseNumber: `CASE-${Math.floor(1000 + Math.random() * 9000)}`,
     title: String(parsed.title || 'جريمة منتصف الليل'),
     settingKey,
@@ -437,7 +509,23 @@ export function normalizeAiCasePayload(
       parsed.unresolvedDoubt ||
         'رغم ترجيح الأدلة لهوية الجاني، بقيت الدقائق الأخيرة وبصمة غير مكتملة دون تفسير قاطع، ما يترك الباب مفتوحاً لاحتمال وجود شريك خفي.'
     ),
-  };
+  });
+}
+
+/**
+ * Runs an AI suspect reply and falls back to the procedural answer on any
+ * failure, so interrogations never dead-end on an AI outage.
+ */
+export async function suspectReplyWithFallback(
+  aiReply: () => Promise<string>,
+  proceduralReply: () => string
+): Promise<string> {
+  try {
+    const text = await aiReply();
+    return text.trim() || proceduralReply();
+  } catch {
+    return proceduralReply();
+  }
 }
 
 export async function generateSuspectReply(params: {
@@ -484,19 +572,20 @@ ${revealedTwists ? `\nالتطورات والانقلابات التي انكش�
 
 أجب على سؤال المحقق في 2 إلى 3 جمل عربية طبيعية ومشوقة في صلب الشخصية، وتفاعل مع التطورات المنكشفة إذا سألك عنها مع الحفاظ على الغموض، ولا تعترف بالقتل مباشرة أبداً.`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model: MODEL_NAME,
-      contents: `سؤال المحقق: ${params.question}`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction,
-      },
-    })
-  );
-
-  return (
-    response.text?.trim() ||
-    answerProceduralInterrogation(params.suspect, params.question, params.presetIndex)
+  return suspectReplyWithFallback(
+    async () => {
+      const response = await withRetry(() =>
+        ai.models.generateContent({
+          model: MODEL_NAME,
+          contents: `سؤال المحقق: ${params.question}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction,
+          },
+        })
+      );
+      return response.text?.trim() ?? '';
+    },
+    () => answerProceduralInterrogation(params.suspect, params.question, params.presetIndex)
   );
 }

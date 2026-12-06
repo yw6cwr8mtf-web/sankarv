@@ -1,18 +1,36 @@
 import { useState } from 'react';
-import { Check, Copy, LogOut, Users } from 'lucide-react';
-import type { CaseEngine, CaseTheme, PlayerInfo, RoomPublicState } from '../shared/types';
-import { canStartGame } from '../game/rules';
+import { Bot, Check, Copy, HelpCircle, LogOut, Users, Volume2, VolumeX } from 'lucide-react';
+import type {
+  CaseEngine,
+  CaseTheme,
+  GameDifficulty,
+  PlayerInfo,
+  RoomPublicState,
+} from '../shared/types';
+import { canStartGame, DIFFICULTY_CONFIG } from '../game/rules';
 import { soundFx } from '../utils/sound';
 
 interface LobbyScreenProps {
   room: RoomPublicState;
   currentPlayer: PlayerInfo;
+  connected: boolean;
   errorMessage: string | null;
+  muted: boolean;
+  onToggleMute: () => void;
+  onOpenHelp: () => void;
   onSetTheme: (theme: CaseTheme) => void;
   onSetEngine: (engine: CaseEngine) => void;
+  onSetDifficulty: (difficulty: GameDifficulty) => void;
+  onSetBots: (enabled: boolean) => void;
   onStartGame: () => void;
   onLeaveRoom: () => void;
 }
+
+const DIFFICULTY_OPTIONS: Array<{ value: GameDifficulty; hint: string }> = [
+  { value: 'relaxed', hint: 'وقت أطول، ٣ نقاط تحقيق، وآليون أدق' },
+  { value: 'classic', hint: 'التجربة المتوازنة الأصلية' },
+  { value: 'hard', hint: 'وقت أقصر وخدع أقوى وآليون أقل دقة' },
+];
 
 const THEME_OPTIONS: Array<{ value: CaseTheme; label: string; hint: string }> = [
   { value: 'random', label: 'عشوائي (مفاجأة)', hint: 'يتغير مسرح الجريمة تلقائياً في كل مرة' },
@@ -27,16 +45,23 @@ const THEME_OPTIONS: Array<{ value: CaseTheme; label: string; hint: string }> = 
 export function LobbyScreen({
   room,
   currentPlayer,
+  connected,
   errorMessage,
+  muted,
+  onToggleMute,
+  onOpenHelp,
   onSetTheme,
   onSetEngine,
+  onSetDifficulty,
+  onSetBots,
   onStartGame,
   onLeaveRoom,
 }: LobbyScreenProps) {
   const [copied, setCopied] = useState(false);
 
   const connectedCount = room.players.filter((p) => p.connected).length;
-  const readyToStart = canStartGame(room.players, room.isGenerating);
+  const humanCount = room.players.filter((p) => !p.isBot && p.connected).length;
+  const readyToStart = canStartGame(room.players, room.isGenerating, room.botsEnabled) && connected;
   const inviteUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/?room=${room.code}`
@@ -90,6 +115,28 @@ export function LobbyScreen({
               type="button"
               onClick={() => {
                 soundFx.playClick();
+                onOpenHelp();
+              }}
+              aria-label="كيفية اللعب"
+              className="flex items-center justify-center gap-2 rounded-lg border border-[#2F3646] bg-[#14171F] px-3.5 min-h-[44px] py-2.5 text-xs sm:text-sm text-[#B8B0A0] transition-colors hover:border-[#C89B3C] hover:text-[#F4EFE6] whitespace-nowrap shrink-0"
+            >
+              <HelpCircle className="h-4 w-4" />
+              <span>كيف تلعب؟</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
+              className="flex items-center justify-center rounded-lg border border-[#2F3646] bg-[#14171F] px-3.5 min-h-[44px] py-2.5 text-[#B8B0A0] transition-colors hover:border-[#C89B3C] hover:text-[#F4EFE6] shrink-0"
+            >
+              {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.playClick();
                 onLeaveRoom();
               }}
               aria-label="مغادرة الغرفة"
@@ -137,6 +184,12 @@ export function LobbyScreen({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-sm sm:text-base font-bold text-[#F4EFE6]">
                         <span className="truncate">{player.name}</span>
+                        {player.isBot && (
+                          <span className="flex shrink-0 items-center gap-1 rounded-full bg-[#C89B3C]/15 px-2 py-0.5 text-[11px] font-bold text-[#E8C97A]">
+                            <Bot className="h-3 w-3" aria-hidden />
+                            آلي
+                          </span>
+                        )}
                         {player.id === currentPlayer.id && (
                           <span className="text-xs font-normal text-[#C89B3C] shrink-0">(أنت)</span>
                         )}
@@ -144,10 +197,11 @@ export function LobbyScreen({
                       <p className="mt-0.5 truncate text-xs text-[#9A9386]">
                         {player.roleTitle}
                         {player.isHost ? ' · قائد الغرفة' : ''}
+                        {player.totalScore > 0 ? ` · مجموع النقاط: ${player.totalScore}` : ''}
                       </p>
                     </div>
                     <span className="text-xs font-semibold text-[#10B981] shrink-0">
-                      {player.connected ? 'متصل' : 'منقطع'}
+                      {player.isBot ? 'جاهز' : player.connected ? 'متصل' : 'منقطع'}
                     </span>
                   </div>
                 );
@@ -192,6 +246,74 @@ export function LobbyScreen({
                     المحرك السريع الفوري
                   </button>
                 </div>
+              </div>
+
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-[#F4EFE6] mb-2">مستوى الصعوبة</h2>
+                <div className="grid grid-cols-3 gap-1 rounded-lg border border-[#2A303E] bg-[#0C0E12] p-1">
+                  {DIFFICULTY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={!currentPlayer.isHost || room.isGenerating}
+                      onClick={() => {
+                        soundFx.playClick();
+                        onSetDifficulty(opt.value);
+                      }}
+                      className={`min-h-[44px] rounded-md px-1.5 py-2 text-[11px] sm:text-xs font-semibold transition-colors ${
+                        room.difficulty === opt.value
+                          ? 'bg-[#C89B3C] text-[#0C0E12]'
+                          : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
+                      } disabled:opacity-70`}
+                    >
+                      {DIFFICULTY_CONFIG[opt.value].label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#9A9386]">
+                  {DIFFICULTY_OPTIONS.find((o) => o.value === room.difficulty)?.hint}
+                </p>
+              </div>
+
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-[#F4EFE6] mb-2">المحققون الآليون</h2>
+                <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#2A303E] bg-[#0C0E12] p-1">
+                  <button
+                    type="button"
+                    disabled={!currentPlayer.isHost || room.isGenerating}
+                    onClick={() => {
+                      soundFx.playClick();
+                      onSetBots(true);
+                    }}
+                    className={`min-h-[44px] rounded-md px-2 py-2 text-[11px] sm:text-xs font-semibold transition-colors ${
+                      room.botsEnabled
+                        ? 'bg-[#C89B3C] text-[#0C0E12]'
+                        : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
+                    } disabled:opacity-70`}
+                  >
+                    مفعّلون (يكملون الفريق)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!currentPlayer.isHost || room.isGenerating}
+                    onClick={() => {
+                      soundFx.playClick();
+                      onSetBots(false);
+                    }}
+                    className={`min-h-[44px] rounded-md px-2 py-2 text-[11px] sm:text-xs font-semibold transition-colors ${
+                      !room.botsEnabled
+                        ? 'bg-[#C89B3C] text-[#0C0E12]'
+                        : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
+                    } disabled:opacity-70`}
+                  >
+                    بشر فقط
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#9A9386]">
+                  {room.botsEnabled
+                    ? 'يمكنك البدء فورًا حتى لو كنت وحدك: سيحقق الآليون معك ويشاركون الأدلة.'
+                    : 'يلزم محققان بشريان على الأقل للبدء.'}
+                </p>
               </div>
 
               <div>
@@ -255,9 +377,14 @@ export function LobbyScreen({
                       يتم الآن تأليف قصة فريدة وتوزيع الأدلة على المشتبه بهم...
                     </p>
                   )}
-                  {!room.isGenerating && connectedCount < 2 && (
+                  {!room.isGenerating && humanCount < 2 && !room.botsEnabled && (
                     <p className="text-center text-xs text-[#9A9386]">
-                      شارك رمز الغرفة ({room.code}) — يلزم وجود لاعبين إلى ٤ لاعبين للبدء.
+                      شارك رمز الغرفة ({room.code}) — يلزم وجود لاعبين إلى ٤ لاعبين للبدء، أو فعّل المحققين الآليين.
+                    </p>
+                  )}
+                  {!room.isGenerating && humanCount === 1 && room.botsEnabled && (
+                    <p className="text-center text-xs text-[#9A9386]">
+                      يمكنك البدء منفردًا الآن، أو شارك رمز الغرفة ({room.code}) لدعوة أصدقائك.
                     </p>
                   )}
                 </>
