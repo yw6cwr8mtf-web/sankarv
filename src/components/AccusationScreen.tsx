@@ -1,23 +1,36 @@
 import { useState } from 'react';
-import { Gavel } from 'lucide-react';
+import { Bot, Gavel, HelpCircle, Volume2, VolumeX } from 'lucide-react';
 import type { CasePublic, PlayerInfo, RoomPublicState } from '../shared/types';
 import { SuspectPortrait } from './SuspectPortrait';
+import { PhaseTimer } from './PhaseTimer';
 import { soundFx } from '../utils/sound';
 
 interface AccusationScreenProps {
   room: RoomPublicState;
   caseData: CasePublic;
   currentPlayer: PlayerInfo;
+  connected: boolean;
   errorMessage: string | null;
+  muted: boolean;
+  onToggleMute: () => void;
+  onOpenHelp: () => void;
   onSubmitAccusation: (culpritId: string, weapon: string, motive: string) => void;
+  onForceAdvance: () => void;
+  onExtendTime: () => void;
 }
 
 export function AccusationScreen({
   room,
   caseData,
   currentPlayer,
+  connected,
   errorMessage,
+  muted,
+  onToggleMute,
+  onOpenHelp,
   onSubmitAccusation,
+  onForceAdvance,
+  onExtendTime,
 }: AccusationScreenProps) {
   const [culpritId, setCulpritId] = useState<string>('');
   const [weapon, setWeapon] = useState<string>('');
@@ -25,7 +38,8 @@ export function AccusationScreen({
 
   const connectedPlayers = room.players.filter((p) => p.connected);
   const accusedCount = connectedPlayers.filter((p) => p.hasAccused).length;
-  const canSubmit = Boolean(culpritId && weapon && motive) && !currentPlayer.hasAccused;
+  const canSubmit =
+    Boolean(culpritId && weapon && motive) && !currentPlayer.hasAccused && connected;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,13 +61,67 @@ export function AccusationScreen({
               حدد القاتل الحقيقي وأداة الجريمة والدافع بناءً على الأدلة والاستجوابات.
             </p>
           </div>
-          <div className="rounded-lg border border-[#2A303E] bg-[#14171F] px-3.5 py-2 text-center">
-            <span className="block text-[11px] text-[#9A9386]">تثبيت الفريق</span>
-            <span className="font-mono-tabular text-sm sm:text-base font-bold text-[#C89B3C]">
-              {accusedCount} / {connectedPlayers.length}
-            </span>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <PhaseTimer phaseEndsAt={room.phaseEndsAt} phaseDurationMs={room.phaseDurationMs} />
+            <button
+              type="button"
+              onClick={onOpenHelp}
+              aria-label="كيفية اللعب"
+              className="flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#2F3646] bg-[#14171F] px-3 py-1.5 text-xs font-semibold text-[#B8B0A0] hover:border-[#C89B3C] hover:text-[#F4EFE6]"
+            >
+              <HelpCircle className="h-4 w-4" aria-hidden />
+              كيف تلعب؟
+            </button>
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
+              className="flex min-h-[40px] items-center rounded-full border border-[#2F3646] bg-[#14171F] px-3 py-1.5 text-[#B8B0A0] hover:border-[#C89B3C] hover:text-[#F4EFE6]"
+            >
+              {muted ? <VolumeX className="h-4 w-4" aria-hidden /> : <Volume2 className="h-4 w-4" aria-hidden />}
+            </button>
+            <div className="rounded-lg border border-[#2A303E] bg-[#14171F] px-3.5 py-2 text-center">
+              <span className="block text-[11px] text-[#9A9386]">تثبيت الفريق</span>
+              <span className="font-mono-tabular text-sm sm:text-base font-bold text-[#C89B3C]">
+                {accusedCount} / {connectedPlayers.length}
+              </span>
+            </div>
           </div>
         </header>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-[#9A9386]">
+            الاتهام نهائي ولا يمكن تغييره بعد التثبيت. الحسم المبكر يمنح مكافأة سرعة عند إصابة القاتل.
+          </p>
+          <div className="flex gap-2">
+            {currentPlayer.role === 'lead' && !currentPlayer.rolePerkUsed && (
+              <button
+                type="button"
+                disabled={!connected}
+                onClick={() => {
+                  soundFx.playClick();
+                  onExtendTime();
+                }}
+                className="min-h-[42px] rounded-lg border border-[#C89B3C]/50 px-3 py-2 text-xs font-bold text-[#E8C97A] hover:bg-[#C89B3C]/10 disabled:opacity-50"
+              >
+                تمديد الوقت ٣٠ ثانية
+              </button>
+            )}
+            {currentPlayer.isHost && (
+              <button
+                type="button"
+                disabled={!connected}
+                onClick={() => {
+                  soundFx.playClick();
+                  onForceAdvance();
+                }}
+                className="min-h-[42px] rounded-lg border border-[#2F3646] px-3 py-2 text-xs font-bold text-[#B8B0A0] hover:border-[#C89B3C] hover:text-[#F4EFE6] disabled:opacity-50"
+              >
+                كشف الحقيقة الآن
+              </button>
+            )}
+          </div>
+        </div>
 
         {errorMessage && (
           <div
@@ -80,6 +148,12 @@ export function AccusationScreen({
                   className="rounded-lg border border-[#2A303E] bg-[#0C0E12] px-3.5 py-2 text-xs"
                 >
                   <span className="font-bold text-[#F4EFE6]">{p.name}</span>
+                  {p.isBot && (
+                    <span className="mr-1 inline-flex items-center gap-1 rounded-full bg-[#C89B3C]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#E8C97A]">
+                      <Bot className="h-3 w-3" aria-hidden />
+                      آلي
+                    </span>
+                  )}
                   <span className="mx-2 text-[#6B7280]">·</span>
                   <span className={p.hasAccused ? 'text-[#10B981]' : 'text-[#9A9386]'}>
                     {p.hasAccused ? 'أصدر حكمه' : 'يفكر...'}

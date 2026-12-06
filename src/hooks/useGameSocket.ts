@@ -11,6 +11,7 @@ const STORAGE_KEY = 'crime_dossier_session_v1';
 interface SavedSession {
   roomCode: string;
   playerId: string;
+  reconnectToken: string;
 }
 
 export function useGameSocket() {
@@ -52,12 +53,13 @@ export function useGameSocket() {
         const raw = sessionStorage.getItem(STORAGE_KEY);
         if (raw) {
           const saved = JSON.parse(raw) as SavedSession;
-          if (saved.roomCode && saved.playerId) {
+          if (saved.roomCode && saved.playerId && saved.reconnectToken) {
             ws.send(
               JSON.stringify({
                 type: 'room:reconnect',
                 roomCode: saved.roomCode,
                 playerId: saved.playerId,
+                reconnectToken: saved.reconnectToken,
               } satisfies ClientEvent)
             );
           }
@@ -80,6 +82,7 @@ export function useGameSocket() {
               JSON.stringify({
                 roomCode: event.roomCode,
                 playerId: event.playerId,
+                reconnectToken: event.reconnectToken,
               } satisfies SavedSession)
             );
           } catch {
@@ -93,7 +96,10 @@ export function useGameSocket() {
         } else if (event.type === 'error') {
           setErrorMessage(event.message);
           // If reconnect failed cleanly, clear stale session
-          if (event.message.includes('انتهت صلاحية الجلسة')) {
+          if (
+            event.message.includes('انتهت صلاحية الجلسة') ||
+            event.message.includes('تعذر استعادة جلستك')
+          ) {
             try {
               sessionStorage.removeItem(STORAGE_KEY);
             } catch {

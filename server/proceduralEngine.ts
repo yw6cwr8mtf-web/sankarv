@@ -1,10 +1,12 @@
 import type {
   CaseSecret,
   ClueSecret,
+  GameDifficulty,
   SettingKey,
   SuspectSecret,
   TwistEvent,
 } from '../src/shared/types';
+import { repairCaseFairness } from './caseFairness';
 
 interface VictimTemplate {
   name: string;
@@ -405,7 +407,8 @@ function shuffle<T>(arr: T[], randomFn: () => number): T[] {
 export function generateProceduralCase(
   settingKey: SettingKey,
   previousSignatures: Set<string> = new Set(),
-  randomFn: () => number = Math.random
+  randomFn: () => number = Math.random,
+  difficulty: GameDifficulty = 'classic'
 ): CaseSecret {
   const tpl = SETTINGS[settingKey];
 
@@ -481,11 +484,30 @@ export function generateProceduralCase(
 
   const culpritArch = shuffledSuspects[culpritIdx];
 
+  // Title/twist variants keep repeated procedural cases from feeling identical.
+  const v = (options: string[]) => pickRandom(options, randomFn);
+  const titles = {
+    forensic1: v(['تقرير الفحص الشرعي الأولي', 'المعاينة الجنائية الأولى', 'نتائج التشريح المبدئية']),
+    note: v(['ملاحظة مكتوبة بخط متعجل', 'ورقة مطوية في جيب الضحية', 'رسالة قصيرة بخط الضحية']),
+    clock: v(['تحقيق في ساعة المكان وكاميرا الممر', 'مراجعة توقيت الكاميرات', 'خلل في سجل التوقيت']),
+    vault: v(['ملف دافع مزدوج في الخزنة', 'وثيقتان متناقضتان في الخزنة', 'أوراق الخزنة الجانبية']),
+    blackmail: v(['قائمة الابتزاز السرية للضحية', 'ملف الضغوط السرية', 'سجل الابتزاز الخفي']),
+    decoy: v(['آثار تمويه على أداة الجريمة', 'بصمات مضللة على الأداة', 'تمويه مخبري مكشوف']),
+    planted: v(['كشف دليل مزروع لتوريط بريء', 'دليل ملفق ضد بريء', 'تلاعب بالأدلة بعد الوفاة']),
+    motiveOrigin: v(['أصل الدافع الحقيقي قبل الحادث', 'جذور الدافع الخفي', 'مراسلات تكشف الدافع']),
+    fingerprints: v(['تضارب البصمات في الغرفة المغلقة', 'بصمتان في الغرفة المغلقة', 'أثرا يدين متناقضان']),
+    movement: v(['خريطة حركة المشتبه بهم أثناء الظلام', 'إعادة تمثيل مسارات الليلة', 'من كان أين وقت الظلام؟']),
+    weaponTrace: v(['أثر مادي يضيق الخناق على الأداة', 'بقايا الأداة الحقيقية', 'خيط مادي نحو الأداة']),
+    burnt: v(['وثيقة محترقة جزئياً في اللحظات الأخيرة', 'ورقة نصف محترقة', 'سطور نجت من النار']),
+    secondPrint: v(['لغز البصمة الثانية غير المكتملة', 'أثر يد ثانية مجهولة', 'البصمة الناقصة الأخيرة']),
+    missing: v(['الدقائق الخمس المفقودة من التسجيل', 'فجوة في شريط المراقبة', 'الدقائق المحذوفة من السجل']),
+  };
+
   const clues: ClueSecret[] = [
     // Round 1 Clues (3) - Opening crime + deceptive lead
     {
       id: 'clue-1',
-      title: 'تقرير الفحص الشرعي الأولي',
+      title: titles.forensic1,
       category: 'forensic',
       locationHint: 'طاولة الطب الشرعي',
       roundAvailable: 1,
@@ -493,7 +515,7 @@ export function generateProceduralCase(
     },
     {
       id: 'clue-2',
-      title: 'ملاحظة مكتوبة بخط متعجل',
+      title: titles.note,
       category: 'scene',
       locationHint: 'جيب معطف الضحية',
       roundAvailable: 1,
@@ -510,15 +532,15 @@ export function generateProceduralCase(
     // Round 2 Clues (3) - Alibi manipulation & competing motive
     {
       id: 'clue-4',
-      title: 'تحقيق في ساعة المكان وكاميرا الممر',
+      title: titles.clock,
       category: 'scene',
       locationHint: 'لوحة التحكم الزمنية',
       roundAvailable: 2,
-      detail: `اتضح وجود تلاعب بمقدار 15 دقيقة في التوقيت؛ ما يضرب مصداقية حجة غياب ${innocent2.name} وكذلك يثير الريبة حول ${culprit.name}.`,
+      detail: `اتضح وجود تلاعب بمقدار 15 دقيقة في التوقيت؛ ما يضرب مصداقية حجة غياب ${innocent2.name} وكذلك يثير الريبة حول صاحب الأثر المجهول الذي تحرك أثناء الظلام.`,
     },
     {
       id: 'clue-5',
-      title: 'ملف دافع مزدوج في الخزنة',
+      title: titles.vault,
       category: 'records',
       locationHint: 'الخزنة الجانبية',
       roundAvailable: 2,
@@ -535,7 +557,7 @@ export function generateProceduralCase(
     // Round 3 Clues (3) - Blackmail & misleading weapon reversal
     {
       id: 'clue-7',
-      title: 'قائمة الابتزاز السرية للضحية',
+      title: titles.blackmail,
       category: 'records',
       locationHint: 'بطانة الحقيبة السرية',
       roundAvailable: 3,
@@ -543,7 +565,7 @@ export function generateProceduralCase(
     },
     {
       id: 'clue-8',
-      title: 'آثار تمويه على أداة الجريمة',
+      title: titles.decoy,
       category: 'forensic',
       locationHint: 'مختبر السموم والأنسجة',
       roundAvailable: 3,
@@ -560,11 +582,11 @@ export function generateProceduralCase(
     // Round 4 Clues (3) - Planted evidence & betrayal twist
     {
       id: 'clue-10',
-      title: 'كشف دليل مزروع لتوريط بريء',
+      title: titles.planted,
       category: 'forensic',
       locationHint: 'فحص البصمات المجهرية',
       roundAvailable: 4,
-      detail: `أثبت الفحص المجهري أن الدليل المنسوب إلى ${innocent2.name} زُرع بعد الوفاة بعشر دقائق ليكون كبش فداء؛ الحقيقي يخفي (${innocent2.secret}).`,
+      detail: `أثبت الفحص المجهري أن الدليل المنسوب إلى ${innocent2.name} زُرع بعد الوفاة بعشر دقائق ليكون كبش فداء؛ الحقيقي يخفي (${innocent2.secret}). وسجل الدخول يثبت أن ${innocent2.name} كان بعيدًا عن مسرح الجريمة وقت الزرع، بما يستبعد تورطه في القتل.`,
     },
     {
       id: 'clue-11',
@@ -576,49 +598,49 @@ export function generateProceduralCase(
     },
     {
       id: 'clue-12',
-      title: 'أصل الدافع الحقيقي قبل الحادث',
+      title: titles.motiveOrigin,
       category: 'records',
       locationHint: 'المراسلات المؤرشفة',
       roundAvailable: 4,
-      detail: `${trueMotiveObj.recordEvidence} وقد عُثر على مسودة رد غاضب تطابق أسلوب ${culprit.name} رغم إنكاره التام.`,
+      detail: `${trueMotiveObj.recordEvidence} وقد عُثر على مسودة رد غاضب تطابق أسلوب صاحب الأثر الذي تكرر في السجلات رغم إنكاره التام، ويشير السجل بوضوح إلى دافع «${trueMotiveObj.name}».`,
     },
     // Round 5 Clues (3) - Shocking reversal & conflicting fingerprints
     {
       id: 'clue-13',
-      title: 'تضارب البصمات في الغرفة المغلقة',
+      title: titles.fingerprints,
       category: 'forensic',
       locationHint: 'مقبض الباب الداخلي',
       roundAvailable: 5,
-      detail: `المفاجأة الصادمة: رُفعت بصمتان من داخل الغرفة—إحداهما تخص ${innocent3.name} الذي دخل لسرقة أمر شخصي، والأخرى ممسوحة جزئياً تترك الشك مفتوحاً بينه وبين ${culprit.name}!`,
+      detail: `المفاجأة الصادمة: رُفعت بصمتان من داخل الغرفة—إحداهما تخص ${innocent3.name} الذي دخل لسرقة أمر شخصي، والأخرى ممسوحة جزئياً تترك الشك مفتوحاً بينه وبين صاحب البصمة الممسوحة!`,
     },
     {
       id: 'clue-14',
-      title: 'خريطة حركة المشتبه بهم أثناء الظلام',
+      title: titles.movement,
       category: 'scene',
       locationHint: 'مخطط الممرات',
       roundAvailable: 5,
-      detail: `إعادة تمثيل المسار تثبت أن ${innocent3.name} وصل بعد فوات الأوان بسبب (${innocent3.secret})، بينما أتيحت الفرصة كاملة لـ ${culprit.name}.`,
+      detail: `إعادة تمثيل المسار تثبت أن ${innocent3.name} وصل بعد فوات الأوان بسبب (${innocent3.secret})، بينما أتيحت الفرصة كاملة لـ ${culprit.name}. وأكدت الكاميرا أن ${innocent3.name} دخل بعد الوفاة، بما يستبعد تورطه في القتل.`,
     },
     {
       id: 'clue-15',
-      title: 'أثر مادي يضيق الخناق على الأداة',
+      title: titles.weaponTrace,
       category: 'forensic',
       locationHint: 'حقيبة الأدوات / المخزن',
       roundAvailable: 5,
-      detail: `عُثر على بقايا تتطابق بدقة مع (${trueWeaponObj.name}) مخبأة قرب طريق خروج استخدمه ${culprit.name}، لكنها نظّفت بمحلول كيميائي أتلف نصف البصمة.`,
+      detail: `عُثر على بقايا تتطابق بدقة مع (${trueWeaponObj.name}) مخبأة قرب طريق خروج استخدمه صاحب البصمة الممسوحة، لكنها نظّفت بمحلول كيميائي أتلف نصف البصمة.`,
     },
     // Round 6 Clues (3) - Final lingering doubt & incomplete truth
     {
       id: 'clue-16',
-      title: 'وثيقة محترقة جزئياً في اللحظات الأخيرة',
+      title: titles.burnt,
       category: 'records',
       locationHint: 'سلة الرماد / الموقد',
       roundAvailable: 6,
-      detail: `احترق السطر الأخير الذي يحمل التوقيع قبل وصولكم، لكن السطور المتبقية ترجّح دافع (${trueMotiveObj.name}) وتربطه بخلاف حاد مع الضحية.`,
+      detail: `احترق السطر الأخير الذي يحمل التوقيع قبل وصولكم، لكن السطور المتبقية ترجّح دافع (${trueMotiveObj.name}) وتربطه بخلاف حاد مع الضحية. كما أثبت سجل الدخول أن ${innocent1.name} كان بعيدًا عن مسرح الجريمة وقت الوفاة، بما يستبعد تورطه.`,
     },
     {
       id: 'clue-17',
-      title: 'لغز البصمة الثانية غير المكتملة',
+      title: titles.secondPrint,
       category: 'forensic',
       locationHint: 'التقرير المعملي الختامي',
       roundAvailable: 6,
@@ -626,7 +648,7 @@ export function generateProceduralCase(
     },
     {
       id: 'clue-18',
-      title: 'الدقائق الخمس المفقودة من التسجيل',
+      title: titles.missing,
       category: 'scene',
       locationHint: 'شريط المراقبة / السجل الليلي',
       roundAvailable: 6,
@@ -634,15 +656,25 @@ export function generateProceduralCase(
     },
   ];
 
+  // Difficulty flavour: relaxed adds explicit deduction aids, hard strengthens red herrings.
+  if (difficulty === 'relaxed') {
+    clues[10].detail += ' ملحوظة تحقيق: قارنوا هذا التناقض بحجج غياب المشتبه بهم الأربعة وستضيق الدائرة كثيرًا.';
+    clues[13].detail += ' ملحوظة تحقيق: من أتيحت له الفرصة الكاملة أثناء الظلام هو محور الشك الآن.';
+    clues[16].detail += ' ملحوظة تحقيق: الأداة والدافع والفرصة اجتمعت الآن حول شخص واحد.';
+  } else if (difficulty === 'hard') {
+    clues[2].detail += ` كما وُجدت بصمة حديثة لـ ${innocent1.name} على مقبض باب القاعة، ما يجعله المشتبه الأول ظاهريًا.`;
+    clues[10].detail = clues[10].detail.replace(culprit.name, 'أحد المشتبه بهم');
+  }
+
   const twists: TwistEvent[] = [
     {
       round: 1,
-      title: 'صدمة البداية: مسرح جريمة معدّل',
+      title: v(['صدمة البداية: مسرح جريمة معدّل', 'بداية مضللة: مسرح جريمة مرتب بعناية', 'أول خيط: غرفة مغلقة من الداخل']),
       description: `تكتشفون فور المعاينة في ${location} أن باب القاعة أُغلق من الداخل بطريقة مصطنعة وأن التوقيت الظاهري للوفاة قد لا يكون حقيقياً!`,
     },
     {
       round: 2,
-      title: 'انقلاب خطير: تزييف الساعات وحجج الغياب',
+      title: v(['انقلاب خطير: تزييف الساعات وحجج الغياب', 'خمس عشرة دقيقة مسروقة', 'الساعة تكذب: حجج الغياب تنهار']),
       description: `أبلغ خبير الأدلة عن تقديم ساعة المكان بمقدار 15 دقيقة كاملة، ما ينسف حجج الغياب البريئة ويشعل الشك في أكثر من مشتبه به في وقت واحد.`,
     },
     {
@@ -652,7 +684,7 @@ export function generateProceduralCase(
     },
     {
       round: 4,
-      title: 'تويست عنيف: مؤامرة تلفيق ودليل مزروع',
+      title: v(['تويست عنيف: مؤامرة تلفيق ودليل مزروع', 'كبش فداء: دليل زُرع بعد الوفاة', 'القاتل يلاعب التحقيق']),
       description: `تأكّد المختبر من زرع دليل مادي عمداً بعد الوفاة لتوريط ${innocent2.name} ككبش فداء—ما يعني أن الجاني الحقيقي يتلاعب بالتحقيق عن قرب!`,
     },
     {
@@ -662,8 +694,8 @@ export function generateProceduralCase(
     },
     {
       round: 6,
-      title: 'الشك القاتل: احتراق الخيط الحاسم وغياب اليقين الكامل',
-      description: `في اللحظة الأخيرة ضاعت الدقائق الخمس الحاسمة من السجل واحترقت وثيقة التوقيع؛ الترجيح يشير لاتجاه معين لكن احتمال وجود شريك خفي أو خدعة أخيرة يمنع الوصول إلى حقيقة مكتملة 100%!`,
+      title: v(['الشك القاتل: احتراق الخيط الحاسم وغياب اليقين الكامل', 'الدقائق المفقودة: شك أخير قبل الحكم', 'خيط محترق وشريك محتمل']),
+      description: `في اللحظة الأخيرة ضاعت الدقائق الخمس الحاسمة من السجل واحترقت وثيقة التوقيع؛ الأدلة المتراكمة تحسم هوية القاتل وأداته ودافعه، لكن احتمال وجود شريك خفي يبقى لغزًا جانبيًا لا يغيّر الحكم.`,
     },
   ];
 
@@ -671,7 +703,7 @@ export function generateProceduralCase(
 
   const unresolvedDoubt = `رغم ترجيح إدانة ${culprit.name} بأغلبية الأدلة، لم تُكشف الحقيقة الكاملة بنسبة 100%: الدقائق الخمس المفقودة والجزء المحترق من الوثيقة وبصمة اليد الثانية غير المكتملة تُبقي تساؤلاً مفتوحاً حول ما إذا كان ${culprit.name} قد تصرف بمفرده أم تلقى مساعدة صامتة من شريك داخل ${location}.`;
 
-  return {
+  return repairCaseFairness({
     caseNumber,
     title: `جريمة في ${location}`,
     settingKey,
@@ -691,7 +723,7 @@ export function generateProceduralCase(
     trueMotive: trueMotiveObj.name,
     fullSolution,
     unresolvedDoubt,
-  };
+  });
 }
 
 export function answerProceduralInterrogation(

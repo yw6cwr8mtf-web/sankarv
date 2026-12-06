@@ -13,6 +13,8 @@ export type GamePhase =
 
 export type DetectiveRole = 'lead' | 'forensic' | 'analyst' | 'interrogator';
 
+export type GameDifficulty = 'relaxed' | 'classic' | 'hard';
+
 export interface PlayerInfo {
   id: string;
   name: string;
@@ -23,6 +25,14 @@ export interface PlayerInfo {
   actionPoints: number;
   ready: boolean;
   hasAccused: boolean;
+  /** True for server-controlled bot detectives. Bots are always labelled in the UI. */
+  isBot: boolean;
+  /** Points earned in the current case (neutral investigation actions + accusation at resolution). */
+  caseScore: number;
+  /** Cumulative points across every case played in this room session. */
+  totalScore: number;
+  /** Whether this player's once-per-round (or once-per-case for lead) role perk is spent. */
+  rolePerkUsed: boolean;
 }
 
 export type ClueCategory = 'scene' | 'forensic' | 'records';
@@ -56,6 +66,10 @@ export interface CluePublic {
   discoveredByName: string | null;
   shared: boolean;
   detail: string | null;
+  /** True when this clue belongs to a future round; title/hint are generic placeholders. */
+  locked: boolean;
+  /** True when the viewing player has privately read this clue's detail. */
+  viewedByMe: boolean;
 }
 
 export interface ClueSecret {
@@ -99,6 +113,10 @@ export interface AccusationSubmission {
   culpritId: string;
   weapon: string;
   motive: string;
+  /** Server timestamp of submission (used for the speed bonus). */
+  submittedAt?: number;
+  /** Milliseconds left on the accusation timer when submitted. */
+  timeLeftMs?: number;
 }
 
 export interface CasePublic {
@@ -116,6 +134,8 @@ export interface CasePublic {
   candidateWeapons: string[];
   candidateMotives: string[];
   activeTwists: TwistEvent[];
+  /** Contradiction hints visible only to the analyst role (derived from shared evidence). */
+  analystHints: string[];
 }
 
 export interface CaseSecret {
@@ -140,14 +160,40 @@ export interface CaseSecret {
   unresolvedDoubt: string;
 }
 
+export interface ScoreBreakdown {
+  discovery: number;
+  sharing: number;
+  interrogation: number;
+  accusation: number;
+  speed: number;
+}
+
 export interface PlayerResult {
   playerId: string;
   playerName: string;
+  isBot: boolean;
   accusation: AccusationSubmission;
   culpritCorrect: boolean;
   weaponCorrect: boolean;
   motiveCorrect: boolean;
+  /** Total case score (investigation points + accusation + speed bonus). */
   score: number;
+  breakdown: ScoreBreakdown;
+  /** Cumulative room score after this case. */
+  totalScore: number;
+}
+
+export interface PlayerAward {
+  playerId: string;
+  playerName: string;
+  title: string;
+  reason: string;
+}
+
+export interface TimelineEntry {
+  round: number;
+  title: string;
+  description: string;
 }
 
 export interface ResolutionSummary {
@@ -160,12 +206,16 @@ export interface ResolutionSummary {
   teamVictory: boolean;
   correctAccusers: number;
   playerResults: PlayerResult[];
+  awards: PlayerAward[];
+  timeline: TimelineEntry[];
 }
 
 export interface RoomPublicState {
   code: string;
   theme: CaseTheme;
   caseEngine: CaseEngine;
+  difficulty: GameDifficulty;
+  botsEnabled: boolean;
   phase: GamePhase;
   round: number;
   maxRounds: number;
@@ -176,14 +226,22 @@ export interface RoomPublicState {
   resolution: ResolutionSummary | null;
   isGenerating: boolean;
   error: string | null;
+  /** Non-blocking Arabic notice (e.g. AI fell back to the procedural engine). */
+  notice: string | null;
+  /** Epoch ms when the current phase auto-advances; null when no timer runs. */
+  phaseEndsAt: number | null;
+  /** Full duration of the current phase timer in ms (for progress display). */
+  phaseDurationMs: number;
 }
 
 export type ClientEvent =
   | { type: 'room:create'; playerName: string; theme?: CaseTheme }
   | { type: 'room:join'; roomCode: string; playerName: string }
-  | { type: 'room:reconnect'; roomCode: string; playerId: string }
+  | { type: 'room:reconnect'; roomCode: string; playerId: string; reconnectToken: string }
   | { type: 'room:set_theme'; theme: CaseTheme }
   | { type: 'room:set_engine'; engine: CaseEngine }
+  | { type: 'room:set_difficulty'; difficulty: GameDifficulty }
+  | { type: 'room:set_bots'; enabled: boolean }
   | { type: 'game:start' }
   | { type: 'game:ready_investigate' }
   | { type: 'clue:inspect'; clueId: string }
@@ -191,11 +249,20 @@ export type ClientEvent =
   | { type: 'suspect:interrogate'; suspectId: string; question: string; presetIndex?: number }
   | { type: 'interrogation:share'; entryId: string }
   | { type: 'round:ready_advance' }
+  | { type: 'game:force_advance' }
+  | { type: 'game:extend_time' }
   | { type: 'chat:send'; text: string }
   | { type: 'game:accuse'; culpritId: string; weapon: string; motive: string }
   | { type: 'game:play_again' };
 
 export type ServerEvent =
-  | { type: 'session:joined'; roomCode: string; playerId: string; state: RoomPublicState }
+  | {
+      type: 'session:joined';
+      roomCode: string;
+      playerId: string;
+      /** Secret seat token; only ever sent to the owning player, rotated on reconnect. */
+      reconnectToken: string;
+      state: RoomPublicState;
+    }
   | { type: 'room:state'; state: RoomPublicState }
   | { type: 'error'; message: string };

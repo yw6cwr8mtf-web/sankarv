@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bot,
   ChevronDown,
   ChevronUp,
   FileSearch,
+  HelpCircle,
   LogOut,
   MessageSquare,
   Pin,
@@ -19,21 +21,27 @@ import type {
   PlayerInfo,
   RoomPublicState,
 } from '../shared/types';
+import { DIFFICULTY_CONFIG } from '../game/rules';
 import { SuspectPortrait } from './SuspectPortrait';
+import { PhaseTimer } from './PhaseTimer';
 import { soundFx } from '../utils/sound';
 
 interface InvestigationScreenProps {
   room: RoomPublicState;
   caseData: CasePublic;
   currentPlayer: PlayerInfo;
+  connected: boolean;
   errorMessage: string | null;
   muted: boolean;
   onToggleMute: () => void;
+  onOpenHelp: () => void;
   onInspectClue: (clueId: string) => void;
   onShareClue: (clueId: string) => void;
   onInterrogateSuspect: (suspectId: string, question: string, presetIndex?: number) => void;
   onShareInterrogation: (entryId: string) => void;
   onReadyAdvance: () => void;
+  onForceAdvance: () => void;
+  onExtendTime: () => void;
   onSendChat: (text: string) => void;
   onLeaveRoom: () => void;
 }
@@ -51,14 +59,18 @@ export function InvestigationScreen({
   room,
   caseData,
   currentPlayer,
+  connected,
   errorMessage,
   muted,
   onToggleMute,
+  onOpenHelp,
   onInspectClue,
   onShareClue,
   onInterrogateSuspect,
   onShareInterrogation,
   onReadyAdvance,
+  onForceAdvance,
+  onExtendTime,
   onSendChat,
   onLeaveRoom,
 }: InvestigationScreenProps) {
@@ -118,6 +130,22 @@ export function InvestigationScreen({
   const sharedClues = caseData.clues.filter((c) => c.shared && c.detail);
   const sharedInterrogations = room.interrogations.filter((i) => i.shared);
 
+  const maxActionPoints = DIFFICULTY_CONFIG[room.difficulty].actionPoints;
+  const perkFreeFor = (category: ClueCategory) =>
+    !currentPlayer.rolePerkUsed &&
+    ((currentPlayer.role === 'forensic' && category === 'forensic') ||
+      (currentPlayer.role === 'analyst' && category === 'records'));
+  const freePresetAvailable =
+    currentPlayer.role === 'interrogator' && !currentPlayer.rolePerkUsed;
+  const perkLabel =
+    currentPlayer.role === 'lead'
+      ? currentPlayer.rolePerkUsed
+        ? 'قدرة التمديد مستخدمة'
+        : 'تمديد الوقت متاح'
+      : currentPlayer.rolePerkUsed
+        ? 'قدرة الدور مستخدمة هذه الجولة'
+        : 'قدرة الدور متاحة';
+
   const handleAskCustom = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSuspect || customQuestion.trim().length < 3) return;
@@ -154,6 +182,14 @@ export function InvestigationScreen({
             <div className="flex lg:hidden items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                onClick={onOpenHelp}
+                aria-label="كيفية اللعب"
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-[#2A303E] bg-[#14171F] text-[#B8B0A0] hover:text-[#F4EFE6] transition-colors"
+              >
+                <HelpCircle className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
                 onClick={onToggleMute}
                 aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
                 className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-[#2A303E] bg-[#14171F] text-[#B8B0A0] hover:text-[#F4EFE6] transition-colors"
@@ -181,19 +217,22 @@ export function InvestigationScreen({
               </span>
             </div>
 
+            {/* Phase Timer */}
+            <PhaseTimer phaseEndsAt={room.phaseEndsAt} phaseDurationMs={room.phaseDurationMs} />
+
             {/* Action Points Pips */}
             <div
               className="flex items-center gap-2 rounded-lg border border-[#2A303E] bg-[#14171F] px-2.5 sm:px-3 py-1.5 shrink-0"
-              aria-label={`نقاط التحقيق المتبقية ${currentPlayer.actionPoints} من 2`}
+              aria-label={`نقاط التحقيق المتبقية ${currentPlayer.actionPoints} من ${maxActionPoints}`}
             >
               <div>
                 <span className="block text-[10px] text-[#9A9386]">النقاط</span>
                 <span className="font-mono-tabular text-xs sm:text-sm font-bold text-[#C89B3C]">
-                  {currentPlayer.actionPoints} / 2
+                  {currentPlayer.actionPoints} / {maxActionPoints}
                 </span>
               </div>
               <div className="flex items-center gap-1" aria-hidden="true">
-                {[0, 1].map((pipIdx) => (
+                {Array.from({ length: maxActionPoints }, (_, pipIdx) => (
                   <svg key={pipIdx} viewBox="0 0 16 16" className="h-3.5 w-3.5 sm:h-4 sm:w-4">
                     <circle
                       cx="8"
@@ -208,9 +247,46 @@ export function InvestigationScreen({
               </div>
             </div>
 
-            {/* Ready / Next Round CTA */}
+            {/* Case score + role perk */}
+            <div className="rounded-lg border border-[#2A303E] bg-[#14171F] px-2.5 sm:px-3 py-1.5 shrink-0">
+              <span className="block text-[10px] text-[#9A9386]">نقاطك في القضية</span>
+              <span className="font-mono-tabular text-xs sm:text-sm font-bold text-[#F4EFE6]">
+                {currentPlayer.caseScore}
+                <span className="text-[#9A9386]"> · {perkLabel}</span>
+              </span>
+            </div>
+
+            {currentPlayer.role === 'lead' && !currentPlayer.rolePerkUsed && (
+              <button
+                type="button"
+                disabled={!connected}
+                onClick={() => {
+                  soundFx.playClick();
+                  onExtendTime();
+                }}
+                className="min-h-[42px] rounded-lg border border-[#C89B3C]/50 px-3 py-2 text-xs font-bold text-[#E8C97A] hover:bg-[#C89B3C]/10 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                تمديد ٣٠ ثانية
+              </button>
+            )}
+            {currentPlayer.isHost && (
+              <button
+                type="button"
+                disabled={!connected}
+                onClick={() => {
+                  soundFx.playClick();
+                  onForceAdvance();
+                }}
+                className="min-h-[42px] rounded-lg border border-[#2F3646] px-3 py-2 text-xs font-bold text-[#B8B0A0] hover:border-[#C89B3C] hover:text-[#F4EFE6] disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                تقديم الجولة
+              </button>
+            )}
+
+            {/* Ready / Next Round CTA (latches once ready) */}
             <button
               type="button"
+              disabled={currentPlayer.ready || !connected}
               onClick={() => {
                 soundFx.playClick();
                 onReadyAdvance();
@@ -219,13 +295,22 @@ export function InvestigationScreen({
                 currentPlayer.ready
                   ? 'border border-[#10B981]/60 bg-[#10B981]/15 text-[#6EE7B7]'
                   : 'bg-[#C89B3C] text-[#0C0E12] hover:bg-[#D4AA4D]'
-              }`}
+              } disabled:cursor-default`}
             >
               {currentPlayer.ready
                 ? `بانتظار البقية (${readyCount}/${connectedPlayers.length})`
                 : room.round < room.maxRounds
                 ? `إنهاء الجولة (${readyCount}/${connectedPlayers.length})`
                 : `توجيه الاتهام النهائي (${readyCount}/${connectedPlayers.length})`}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenHelp}
+              aria-label="كيفية اللعب"
+              className="hidden lg:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-[#2A303E] bg-[#14171F] text-[#B8B0A0] hover:text-[#F4EFE6] transition-colors shrink-0"
+            >
+              <HelpCircle className="h-4 w-4" />
             </button>
 
             <button
@@ -431,11 +516,13 @@ export function InvestigationScreen({
                             </p>
                           ) : discoveredByOther ? (
                             <p className="text-xs text-[#9A9386]">
-                              تم فحص هذا الدليل بواسطة <strong className="text-[#E5DEC9]">{clue.discoveredByName}</strong> ولم يُنشر على اللوحة المشتركة بعد.
+                              تم فحص هذا الدليل بواسطة <strong className="text-[#E5DEC9]">{clue.discoveredByName}</strong> ولم يُنشر على اللوحة المشتركة بعد. يمكنك قراءته سرًا بنقطة تحقيق واحدة.
                             </p>
                           ) : (
                             <p className="text-xs text-[#9A9386]">
-                              دليل مغلق في الموقع. يتطلب ١ نقطة تحقيق لفتحه وقراءة محتواه.
+                              {perkFreeFor(clue.category)
+                                ? 'دليل مغلق في الموقع. قدرة دورك تجعل فحصه مجانيًا هذه الجولة.'
+                                : 'دليل مغلق في الموقع. يتطلب ١ نقطة تحقيق لفتحه وقراءة محتواه.'}
                             </p>
                           )}
                         </div>
@@ -444,7 +531,7 @@ export function InvestigationScreen({
                           {clue.discoveredById === null ? (
                             <button
                               type="button"
-                              disabled={currentPlayer.actionPoints < 1}
+                              disabled={!connected || (currentPlayer.actionPoints < 1 && !perkFreeFor(clue.category))}
                               onClick={() => {
                                 soundFx.playClueFound();
                                 onInspectClue(clue.id);
@@ -452,24 +539,42 @@ export function InvestigationScreen({
                               className="min-h-[44px] flex w-full items-center justify-center gap-2 rounded-lg bg-[#C89B3C] px-4 py-2.5 text-xs font-bold text-[#0C0E12] transition-colors hover:bg-[#D4AA4D] disabled:cursor-not-allowed disabled:bg-[#262C38] disabled:text-[#7E8594] whitespace-nowrap"
                             >
                               <Search className="h-3.5 w-3.5" />
-                              <span>فحص الدليل (١ نقطة)</span>
+                              <span>
+                                {perkFreeFor(clue.category)
+                                  ? 'فحص الدليل (مجاني بقدرة الدور)'
+                                  : 'فحص الدليل (١ نقطة · +١٠ نقاط شرف)'}
+                              </span>
                             </button>
                           ) : discoveredByMe && !clue.shared ? (
                             <button
                               type="button"
+                              disabled={!connected}
                               onClick={() => {
                                 soundFx.playClick();
                                 onShareClue(clue.id);
                               }}
-                              className="min-h-[44px] flex w-full items-center justify-center gap-2 rounded-lg border border-[#C89B3C] bg-[#C89B3C]/10 px-4 py-2.5 text-xs font-bold text-[#C89B3C] transition-colors hover:bg-[#C89B3C]/20 whitespace-nowrap"
+                              className="min-h-[44px] flex w-full items-center justify-center gap-2 rounded-lg border border-[#C89B3C] bg-[#C89B3C]/10 px-4 py-2.5 text-xs font-bold text-[#C89B3C] transition-colors hover:bg-[#C89B3C]/20 disabled:opacity-50 whitespace-nowrap"
                             >
                               <Share2 className="h-3.5 w-3.5" />
-                              <span>مشاركة على اللوحة المشتركة (مجاني)</span>
+                              <span>مشاركة مع الفريق (+٦ نقاط شرف)</span>
                             </button>
                           ) : clue.shared ? (
                             <p className="py-1 text-center text-xs font-semibold text-[#10B981]">
                               منشور على اللوحة المشتركة (بواسطة {clue.discoveredByName})
                             </p>
+                          ) : discoveredByOther && !clue.viewedByMe ? (
+                            <button
+                              type="button"
+                              disabled={!connected || currentPlayer.actionPoints < 1}
+                              onClick={() => {
+                                soundFx.playClick();
+                                onInspectClue(clue.id);
+                              }}
+                              className="min-h-[44px] flex w-full items-center justify-center gap-2 rounded-lg border border-[#2F3646] px-4 py-2.5 text-xs font-bold text-[#E5DEC9] transition-colors hover:border-[#C89B3C] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Search className="h-3.5 w-3.5" />
+                              <span>قراءة خاصة سرًا (١ نقطة)</span>
+                            </button>
                           ) : (
                             <p className="py-1 text-center text-xs text-[#9A9386]">
                               في حوزة {clue.discoveredByName}
@@ -548,14 +653,16 @@ export function InvestigationScreen({
                   {/* Quick Suggested Questions */}
                   <div className="space-y-2">
                     <p className="text-xs font-semibold text-[#9A9386]">
-                      أسئلة سريعة (١ نقطة تحقيق للسؤال):
+                      {freePresetAvailable
+                        ? 'أسئلة سريعة (أول سؤال مجاني بقدرة المستجوب):'
+                        : 'أسئلة سريعة (١ نقطة تحقيق للسؤال):'}
                     </p>
                     <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
                       {selectedSuspect.suggestedQuestions.map((q, qIdx) => (
                         <button
                           key={qIdx}
                           type="button"
-                          disabled={currentPlayer.actionPoints < 1}
+                          disabled={!connected || (currentPlayer.actionPoints < 1 && !freePresetAvailable)}
                           onClick={() => {
                             soundFx.playClick();
                             onInterrogateSuspect(selectedSuspect.id, q, qIdx);
@@ -642,6 +749,71 @@ export function InvestigationScreen({
             {/* TAB 3: SHARED EVIDENCE BOARD & SUSPECT NOTES */}
             {workspaceTab === 'board' && (
               <div className="space-y-5 sm:space-y-6">
+                {/* Analyst contradiction hints (analyst role only) */}
+                {currentPlayer.role === 'analyst' && caseData.analystHints.length > 0 && (
+                  <div className="rounded-xl border border-[#C89B3C]/40 bg-[#1B1710] p-4 sm:p-5 space-y-2">
+                    <h3 className="text-sm font-bold text-[#FBBF24]">
+                      تلميحات المحلل: تناقضات محتملة في الأدلة المشتركة
+                    </h3>
+                    <ul className="space-y-1.5 text-xs leading-relaxed text-[#E5DEC9]">
+                      {caseData.analystHints.map((hint, idx) => (
+                        <li key={idx}>• {hint}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Evidence board grouped by suspect */}
+                <div className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 sm:p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-[#F4EFE6]">
+                    لوحة الأدلة: ما يربط كل مشتبه به
+                  </h3>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {caseData.suspects.map((suspect) => {
+                      const linkedClues = sharedClues.filter((c) =>
+                        c.detail?.includes(suspect.name)
+                      );
+                      const linkedStatements = sharedInterrogations.filter(
+                        (i) => i.suspectId === suspect.id
+                      );
+                      return (
+                        <div
+                          key={suspect.id}
+                          className="rounded-lg border border-[#262C38] bg-[#0C0E12]/70 p-3 space-y-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <SuspectPortrait variant={suspect.avatarVariant} name={suspect.name} size="sm" />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-bold text-[#F4EFE6]">{suspect.name}</div>
+                              <div className="truncate text-[11px] text-[#9A9386]">
+                                حجة الغياب: {suspect.alibi}
+                              </div>
+                            </div>
+                          </div>
+                          {linkedClues.length === 0 && linkedStatements.length === 0 ? (
+                            <p className="text-xs text-[#9A9386]">
+                              لا أدلة مشتركة تذكره بعد. شاركوا الأدلة لتظهر الروابط هنا.
+                            </p>
+                          ) : (
+                            <ul className="space-y-1.5 text-xs leading-relaxed text-[#D6CFC2]">
+                              {linkedClues.map((c) => (
+                                <li key={c.id}>
+                                  <span className="font-bold text-[#C89B3C]">{c.title}:</span> {c.detail}
+                                </li>
+                              ))}
+                              {linkedStatements.map((i) => (
+                                <li key={i.id}>
+                                  <span className="font-bold text-[#C89B3C]">إفادته:</span> «{i.answer}»
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Personal Deduction Tagger */}
                 <div className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 sm:p-5 space-y-3">
                   <h3 className="text-sm font-bold text-[#F4EFE6]">
@@ -790,13 +962,18 @@ export function InvestigationScreen({
                     className="rounded-lg border border-[#262C38] bg-[#0C0E12]/70 px-2.5 py-1.5 text-xs"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="truncate font-semibold text-[#F4EFE6]">{p.name}</span>
+                      <span className="flex min-w-0 items-center gap-1 truncate font-semibold text-[#F4EFE6]">
+                        {p.isBot && <Bot className="h-3 w-3 shrink-0 text-[#E8C97A]" aria-label="محقق آلي" />}
+                        <span className="truncate">{p.name}</span>
+                      </span>
                       <span className="font-mono-tabular text-[11px] text-[#C89B3C]">
                         {p.actionPoints}ن
                       </span>
                     </div>
                     <div className="truncate text-[10px] text-[#9A9386]">
                       {p.ready ? 'جاهز للانتقال' : p.roleTitle}
+                      {` · نقاط القضية: ${p.caseScore}`}
+                      {p.totalScore > 0 ? ` · المجموع: ${p.totalScore}` : ''}
                     </div>
                   </div>
                 ))}
