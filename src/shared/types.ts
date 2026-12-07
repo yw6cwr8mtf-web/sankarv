@@ -66,6 +66,8 @@ export interface CluePublic {
   discoveredByName: string | null;
   shared: boolean;
   detail: string | null;
+  /** One-line caption for the scene board; only present when the detail is visible. */
+  summary: string | null;
   /** True when this clue belongs to a future round; title/hint are generic placeholders. */
   locked: boolean;
   /** True when the viewing player has privately read this clue's detail. */
@@ -79,6 +81,8 @@ export interface ClueSecret {
   locationHint: string;
   roundAvailable: number;
   detail: string;
+  /** Short caption shown on the visual scene board; full text stays in detail. */
+  summary: string;
 }
 
 export interface TwistEvent {
@@ -156,6 +160,8 @@ export interface CaseSecret {
   culpritId: string;
   trueWeapon: string;
   trueMotive: string;
+  /** Internal motive family used for room-history anti-repeat signatures. */
+  motiveType?: string;
   fullSolution: string;
   unresolvedDoubt: string;
 }

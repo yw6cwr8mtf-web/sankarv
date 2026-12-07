@@ -72,6 +72,24 @@ test('bot deduction identifies the culprit from shared evidence on relaxed diffi
   assert.equal(correct >= 8, true, `expected >=8/${total} correct, got ${correct}`);
 });
 
+test('bot deduction stays accurate across difficulties with full evidence', () => {
+  const thresholds = { relaxed: 0.95, classic: 0.9, hard: 0.7 } as const;
+  for (const difficulty of ['relaxed', 'classic', 'hard'] as const) {
+    let correct = 0;
+    const total = 40;
+    for (let seed = 1; seed <= total; seed++) {
+      const { view, culpritId } = viewFor(seed * 104729, true);
+      const deduction = botDeduction(view, difficulty, seededRandom(seed * 7));
+      if (deduction.culpritId === culpritId) correct++;
+    }
+    assert.equal(
+      correct / total >= thresholds[difficulty],
+      true,
+      `${difficulty}: expected >=${thresholds[difficulty] * 100}% correct, got ${correct}/${total}`
+    );
+  }
+});
+
 test('bot actions: ready in briefing, inspect during investigation, accuse at accusation', () => {
   const { view } = viewFor(42, false);
   const briefing = decideBotAction({ ...view, phase: 'BRIEFING' }, 'classic', seededRandom(1));

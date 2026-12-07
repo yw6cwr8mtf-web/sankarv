@@ -11,6 +11,7 @@ import type {
 import {
   answerProceduralInterrogation,
   generateProceduralCase,
+  type CaseHistoryEntry,
 } from './proceduralEngine';
 import { repairCaseFairness, validateCaseFairness } from './caseFairness';
 
@@ -139,14 +140,58 @@ export interface GeneratedCase {
  * to fast search is the host's explicit decision. Exported separately so
  * tests can inject failures without network calls.
  */
+function normalizeNameForNovelty(name: string): string {
+  return name
+    .replace(/[ً-ٰٟـ]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/** First+last token key, so honorific differences (بيك/هانم) still match. */
+function nameKeyForNovelty(name: string): string {
+  const tokens = normalizeNameForNovelty(name).split(' ').filter(Boolean);
+  if (tokens.length === 0) return '';
+  return `${tokens[0]}|${tokens[tokens.length - 1]}`;
+}
+
+/**
+ * Story-novelty validation: an AI case that reuses a suspect or victim name
+ * from the room's recent cases is rejected as a generation failure (which
+ * surfaces the host retry/approve decision; it never silently switches
+ * engines). Returns an Arabic reason, or null when the case is fresh.
+ */
+export function validateCaseNovelty(caseData: CaseSecret, history: CaseHistoryEntry[]): string | null {
+  const recent = history.slice(-5);
+  if (recent.length === 0) return null;
+  const recentSuspectKeys = new Set(
+    recent.flatMap((h) => h.suspectNames.map(nameKeyForNovelty)),
+  );
+  const recentVictimKeys = new Set(recent.map((h) => nameKeyForNovelty(h.victimName)));
+  for (const suspect of caseData.suspects) {
+    if (recentSuspectKeys.has(nameKeyForNovelty(suspect.name))) {
+      return 'أرجع نموذج الذكاء الاصطناعي أسماء مكررة من قضية سابقة في الغرفة.';
+    }
+  }
+  if (recentVictimKeys.has(nameKeyForNovelty(caseData.victimName))) {
+    return 'أرجع نموذج الذكاء الاصطناعي اسم ضحية مكرراً من قضية سابقة في الغرفة.';
+  }
+  return null;
+}
+
 export async function generateAiCaseWithValidation(
-  aiGenerate: () => Promise<CaseSecret>
+  aiGenerate: () => Promise<CaseSecret>,
+  history: CaseHistoryEntry[] = []
 ): Promise<CaseSecret> {
   let caseData: CaseSecret;
   try {
     caseData = await aiGenerate();
   } catch (err) {
     throw new AiCaseGenerationError(formatAiError(err));
+  }
+  const noveltyProblem = validateCaseNovelty(caseData, history);
+  if (noveltyProblem) {
+    throw new AiCaseGenerationError(noveltyProblem);
   }
   if (!validateCaseFairness(caseData).ok) {
     repairCaseFairness(caseData);
@@ -163,11 +208,12 @@ export async function generateDynamicCase(
   settingKey: SettingKey,
   previousSignatures: Set<string>,
   engine: CaseEngine = 'ai',
-  difficulty: GameDifficulty = 'classic'
+  difficulty: GameDifficulty = 'classic',
+  history: CaseHistoryEntry[] = []
 ): Promise<GeneratedCase> {
   if (engine === 'fast') {
     return {
-      caseData: generateProceduralCase(settingKey, previousSignatures, Math.random, difficulty),
+      caseData: generateProceduralCase(settingKey, previousSignatures, Math.random, difficulty, history),
     };
   }
   const ai = getAiClient();
@@ -176,8 +222,9 @@ export async function generateDynamicCase(
     // switching engines.
     throw new AiCaseGenerationError(AI_NO_KEY_MESSAGE);
   }
-  const caseData = await generateAiCaseWithValidation(() =>
-    generateAiCase(ai, settingKey, previousSignatures)
+  const caseData = await generateAiCaseWithValidation(
+    () => generateAiCase(ai, settingKey, previousSignatures, history),
+    history,
   );
   return { caseData };
 }
@@ -185,23 +232,34 @@ export async function generateDynamicCase(
 async function generateAiCase(
   ai: GoogleGenAI,
   settingKey: SettingKey,
-  previousSignatures: Set<string>
+  previousSignatures: Set<string>,
+  history: CaseHistoryEntry[] = []
 ): Promise<CaseSecret> {
 
   const archetype =
     CASE_ARCHETYPES[Math.floor(Math.random() * CASE_ARCHETYPES.length)];
   const randomSeed = Math.floor(10000 + Math.random() * 90000);
   const avoidList = Array.from(previousSignatures).slice(-4).join(' | ');
+  const recentHistory = history.slice(-5);
+  const avoidNames = recentHistory.flatMap((h) => [...h.suspectNames, h.victimName]);
+  const avoidThemes = recentHistory.map((h) => `${h.culpritProfession} / ${h.motiveType}`);
+  const noveltyBlock = recentHistory.length > 0
+    ? `
+- الأسماء التالية استُخدمت في قضايا سابقة في هذه الغرفة ويُمنع منعاً باتاً إعادة استخدام أي منها (لا للمشتبهين ولا للضحية): ${avoidNames.join('، ')}
+- تجنب أيضاً تكرار هذه التركيبات السابقة (مهنة الجاني / نوع الدافع): ${avoidThemes.join('؛ ')}
+- اخترع أسماء عربية جديدة تماماً لم ترد أعلاه، ومهناً ودوافع وأحداثاً مختلفة كلياً عن القضايا السابقة.`
+    : `
+- اخترع أسماء عربية جديدة ومتنوعة للمشتبهين والضحية، وتجنب الأسماء الشائعة المكررة.`;
 
   const prompt = `أنشئ لغز جريمة قتل معقد ومليء بالصدمات باللغة العربية الفصحى السلسة على مدار 6 جولات.
 - المكان: ${SETTING_PROMPTS[settingKey]}
 - النمط: ${archetype}
 - البذرة: ${randomSeed}
-${avoidList ? `- تجنب تكرار: ${avoidList}` : ''}
+${avoidList ? `- تجنب تكرار: ${avoidList}` : ''}${noveltyBlock}
 
 اجعل كل جملة موجزة ومشوقة (١٠-١٨ كلمة) مع الالتزام الصارم:
 - 4 مشتبهين (suspect-1 إلى suspect-4)، واحد فقط isCulprit: true، وللأبرياء أسرار وتصرفات مريبة تضلل المحققين.
-- 18 دليلاً (clue-1 إلى clue-18): 3 أدلة لكل جولة من الجولة 1 إلى الجولة 6، فئاتها فقط "scene" أو "forensic" أو "records".
+- 18 دليلاً (clue-1 إلى clue-18): 3 أدلة لكل جولة من الجولة 1 إلى الجولة 6، فئاتها فقط "scene" أو "forensic" أو "records". لكل دليل حقل summary: عنوان قصير جداً من 4 إلى 8 كلمات يلخص الدليل بصرياً دون كشف تفاصيل زائدة.
 - 6 تطورات عنيفة تقلب القصة (twists) من الجولة 1 إلى الجولة 6 (كل جولة فيها حدث يقلب الشكوك: أدلة مزروعة، ابتزاز متبادل، خيانة، وتضليل).
 - عدالة القضية إلزامية: بحلول الجولة 6 يجب أن تحسم الأدلة المكتشفة هوية القاتل وأداة الجريمة والدافع حسمًا منطقيًا؛ الشك المتبقي يخص فقط احتمال شريك أو تفصيلًا جانبيًا، ولا يجوز أن يمنع تحديد القاتل.
 - يجب أن تدين القاتل ثلاثة أدلة على الأقل: تناقض في حجة غيابه، وأثر يربطه بأداة الجريمة، وسجل يربطه بالدافع.
@@ -280,6 +338,7 @@ ${avoidList ? `- تجنب تكرار: ${avoidList}` : ''}
                   locationHint: { type: Type.STRING },
                   roundAvailable: { type: Type.INTEGER },
                   detail: { type: Type.STRING },
+                  summary: { type: Type.STRING },
                 },
                 required: ['id', 'title', 'category', 'locationHint', 'roundAvailable', 'detail'],
               },
@@ -348,6 +407,14 @@ const FALLBACK_MOTIVES = [
   'تصفية حساب وثأر قديم',
   'إخفاء عملية تزوير خطيرة',
 ];
+
+/** Short board caption derived from a clue detail when the model omits one. */
+function deriveClueSummary(detail: string): string {
+  const firstSentence = detail.split(/[.!؟。\n]/)[0]?.trim() || detail.trim();
+  const words = firstSentence.split(/\s+/).filter(Boolean);
+  const short = words.slice(0, 8).join(' ');
+  return short.length > 70 ? `${short.slice(0, 67)}…` : short;
+}
 
 export function normalizeAiCasePayload(
   parsed: Record<string, any>,
@@ -423,6 +490,7 @@ export function normalizeAiCasePayload(
     locationHint: String(c.locationHint || 'مسرح الجريمة'),
     roundAvailable: Math.min(6, Math.max(1, Number(c.roundAvailable) || (Math.floor(idx / 3) + 1))),
     detail: String(c.detail || 'تفاصيل جنائية مهمة.'),
+    summary: String(c.summary || '').trim() || deriveClueSummary(String(c.detail || 'تفاصيل جنائية مهمة.')),
   }));
 
   // Ensure exact 3 clues per round (Rounds 1..6 = 18 clues total) even if model under-generated
@@ -450,6 +518,7 @@ export function normalizeAiCasePayload(
         locationHint: SETTING_PROMPTS[settingKey],
         roundAvailable: r,
         detail: extraDetail,
+        summary: deriveClueSummary(extraDetail),
       });
       clueCounter++;
     }

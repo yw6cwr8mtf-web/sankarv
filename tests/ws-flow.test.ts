@@ -235,6 +235,55 @@ test('solo human with bots completes a full game', async (t) => {
   host.close();
 });
 
+test('rematch generates a completely fresh story: no shared suspect names, new victim', async (t) => {
+  const server = await startServer();
+  t.after(() => server.stop());
+  const host = await createRoom(server.port, 'المحقق المنفرد');
+
+  async function playFullGame(): Promise<{ names: string[]; victim: string; title: string }> {
+    await host.waitPhase('BRIEFING');
+    const briefing = host.state!.caseData!;
+    const snapshot = {
+      names: briefing.suspects.map((s) => s.name),
+      victim: briefing.victimName,
+      title: briefing.title,
+    };
+    host.send({ type: 'game:ready_investigate' });
+    await host.waitPhase('INVESTIGATION');
+    for (let round = 1; round <= 6; round++) {
+      await new Promise((r) => setTimeout(r, 400)); // let bots act
+      host.send({ type: 'round:ready_advance' });
+      if (round < 6) {
+        await host.waitFor(() => host.state!.round === round + 1, `round ${round + 1}`, 20000);
+      }
+    }
+    await host.waitPhase('ACCUSATION', 20000);
+    host.send({
+      type: 'game:accuse',
+      culpritId: host.state!.caseData!.suspects[0].id,
+      weapon: host.state!.caseData!.candidateWeapons[0],
+      motive: host.state!.caseData!.candidateMotives[0],
+    });
+    await host.waitPhase('RESOLUTION', 20000);
+    return snapshot;
+  }
+
+  await startFastGame(host);
+  const first = await playFullGame();
+  host.send({ type: 'game:play_again' });
+  const second = await playFullGame();
+
+  const shared = second.names.filter((n) => first.names.includes(n));
+  assert.deepEqual(shared, [], `rematch reuses suspect names: ${shared.join('، ')}`);
+  assert.notEqual(second.victim, first.victim, 'rematch reuses the victim');
+  assert.notDeepEqual(
+    [...second.names].sort(),
+    [...first.names].sort(),
+    'rematch reuses the suspect name set',
+  );
+  host.close();
+});
+
 test('disconnect of the last unready player does not stall the phase', async (t) => {
   const server = await startServer();
   t.after(() => server.stop());

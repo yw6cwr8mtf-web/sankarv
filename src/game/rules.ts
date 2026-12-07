@@ -287,6 +287,7 @@ export function projectCaseForPlayer(
         discoveredByName: null,
         shared: false,
         detail: null,
+        summary: null,
         locked: true,
         viewedByMe: false,
       };
@@ -302,6 +303,7 @@ export function projectCaseForPlayer(
       discoveredByName: state.discoveredByName,
       shared: state.shared,
       detail: canViewDetail ? clue.detail : null,
+      summary: canViewDetail ? clue.summary : null,
       locked: false,
       viewedByMe,
     };

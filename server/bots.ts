@@ -142,17 +142,44 @@ export function botDeduction(
     }
   }
 
-  const score = (needle: string): number => {
+  // Suspect scoring reads the evidence, not just name frequency: a suspect
+  // named in a clearing statement loses suspicion, while one named with a
+  // contradiction or exclusive opportunity gains it. Plain mention counting
+  // would perversely reward innocents for being exonerated on the record.
+  const CLEARING_MARKERS = [
+    'يستبعد', 'استبعاد', 'براءة', 'يبرئ', 'برّئ', 'بعيدًا عن', 'بعيدا عن',
+    'ثبت وجود', 'أكدت الكاميرا', 'سجل الدخول يثبت', 'شهادة مؤكدة', 'مستحيل', 'لا يمكن',
+  ];
+  const INCRIMINATING_MARKERS = [
+    'تناقض', 'ثغرة', 'كذب', 'يناقض', 'الفرصة كاملة', 'وحده دون', 'حاول حذف', 'انتبهوا جيداً إلى',
+  ];
+
+  const scoreSuspect = (name: string): number => {
     let total = 0;
     for (const { text, weight } of visibleTexts) {
-      if (text.includes(needle)) total += weight;
+      if (!text.includes(name)) continue;
+      if (CLEARING_MARKERS.some((m) => text.includes(m))) total -= weight * 1.6;
+      else if (INCRIMINATING_MARKERS.some((m) => text.includes(m))) total += weight * 1.8;
+      else total += weight;
     }
     // Difficulty noise: harder games make bots guessier.
     total += (randomFn() - 0.5) * 2 * config.botNoise * 4;
     return total;
   };
 
-  const bestSuspect = [...caseData.suspects].sort((a, b) => score(b.name) - score(a.name))[0];
+  const score = (needle: string): number => {
+    let total = 0;
+    for (const { text, weight } of visibleTexts) {
+      if (!text.includes(needle)) continue;
+      // A weapon exposed as a decoy loses suspicion instead of gaining it.
+      total += text.includes('تمويه') ? -weight : weight;
+    }
+    // Difficulty noise: harder games make bots guessier.
+    total += (randomFn() - 0.5) * 2 * config.botNoise * 4;
+    return total;
+  };
+
+  const bestSuspect = [...caseData.suspects].sort((a, b) => scoreSuspect(b.name) - scoreSuspect(a.name))[0];
   const bestWeapon = [...caseData.candidateWeapons].sort((a, b) => score(b) - score(a))[0];
   const bestMotive = [...caseData.candidateMotives].sort((a, b) => score(b) - score(a))[0];
 

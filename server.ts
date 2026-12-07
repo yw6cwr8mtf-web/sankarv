@@ -50,6 +50,7 @@ import {
   generateDynamicCase,
   generateSuspectReply,
 } from './server/caseGenerator';
+import { summarizeCaseHistory, type CaseHistoryEntry } from './server/proceduralEngine';
 import { validateClientEvent } from './server/validation';
 import { BOT_NAMES, decideBotAction, type BotView } from './server/bots';
 
@@ -106,6 +107,8 @@ interface RoomState {
   botGeneration: number;
   botMemory: Map<string, BotMemory>;
   previousSignatures: Set<string>;
+  /** Recent cases in this room, used to guarantee every story is fresh. */
+  caseHistory: CaseHistoryEntry[];
   lastActivityAt: number;
 }
 
@@ -423,10 +426,15 @@ async function startOrRestartCase(
       settingKey,
       room.previousSignatures,
       room.caseEngine,
-      room.difficulty
+      room.difficulty,
+      room.caseHistory
     );
     const culprit = caseData.suspects.find((s) => s.id === caseData.culpritId);
     room.previousSignatures.add(`${caseData.title}|${caseData.victimName}|${culprit?.name ?? ''}`);
+    room.caseHistory.push(summarizeCaseHistory(caseData));
+    if (room.caseHistory.length > 8) {
+      room.caseHistory = room.caseHistory.slice(-8);
+    }
 
     room.caseData = caseData;
     room.aiFailure = null;
@@ -869,6 +877,7 @@ function handleCreate(ws: WebSocket, meta: ConnectionMeta, event: Extract<Client
     botGeneration: 0,
     botMemory: new Map(),
     previousSignatures: new Set(),
+    caseHistory: [],
     lastActivityAt: Date.now(),
   };
   const host = newHumanPlayer(name, true, ws);

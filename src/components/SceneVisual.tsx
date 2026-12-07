@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { SettingKey } from '../shared/types';
 
-const SCENE_IMAGES: Record<SettingKey, { src: string; label: string }> = {
+export const SCENE_IMAGES: Record<SettingKey, { src: string; label: string }> = {
   manor: {
     src: '/src/assets/images/scene_manor_library_1796177162927.jpg',
     label: 'مكتبة القصر التاريخي في منتصف الليل',

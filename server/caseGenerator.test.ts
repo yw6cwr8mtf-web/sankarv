@@ -6,7 +6,9 @@ import {
   generateDynamicCase,
   normalizeAiCasePayload,
   suspectReplyWithFallback,
+  validateCaseNovelty,
 } from './caseGenerator';
+import type { CaseHistoryEntry } from './proceduralEngine';
 import { validateCaseFairness } from './caseFairness';
 import type { SettingKey } from '../src/shared/types';
 
@@ -148,4 +150,73 @@ test('suspectReplyWithFallback falls back procedurally on AI failure or empty re
   assert.equal(onEmpty, 'إجابة إجرائية');
   const onOk = await suspectReplyWithFallback(async () => 'إجابة ذكية', () => 'إجابة إجرائية');
   assert.equal(onOk, 'إجابة ذكية');
+});
+
+test('validateCaseNovelty rejects AI cases reusing recent suspect or victim names', async () => {
+  const history: CaseHistoryEntry[] = [
+    {
+      suspectNames: ['فريد الدسوقي', 'ليلى رأفت', 'طارق زهران', 'سلمى الشاذلي'],
+      victimName: 'عادل ناصف',
+      settingKey: 'manor',
+      culpritProfession: 'المحامي',
+      motiveType: 'conceal',
+      signature: 'manor|المحامي|conceal',
+    },
+  ];
+  const fresh = normalizeAiCasePayload(
+    {
+      title: 'قضية جديدة',
+      victimName: 'ضحية مختلفة تماماً',
+      culpritId: 'suspect-1',
+      suspects: [
+        { id: 'suspect-1', name: 'اسم جديد أول', isCulprit: true },
+        { id: 'suspect-2', name: 'اسم جديد ثانٍ', isCulprit: false },
+        { id: 'suspect-3', name: 'اسم جديد ثالث', isCulprit: false },
+        { id: 'suspect-4', name: 'اسم جديد رابع', isCulprit: false },
+      ],
+    },
+    'manor',
+  );
+  assert.equal(validateCaseNovelty(fresh, history), null);
+
+  const reusedSuspect = normalizeAiCasePayload(
+    {
+      title: 'قضية مكررة',
+      victimName: 'ضحية مختلفة تماماً',
+      culpritId: 'suspect-1',
+      suspects: [
+        { id: 'suspect-1', name: 'فريد بيك الدسوقي', isCulprit: true },
+        { id: 'suspect-2', name: 'اسم جديد ثانٍ', isCulprit: false },
+        { id: 'suspect-3', name: 'اسم جديد ثالث', isCulprit: false },
+        { id: 'suspect-4', name: 'اسم جديد رابع', isCulprit: false },
+      ],
+    },
+    'manor',
+  );
+  assert.notEqual(validateCaseNovelty(reusedSuspect, history), null);
+
+  const reusedVictim = normalizeAiCasePayload(
+    {
+      title: 'قضية مكررة',
+      victimName: 'عادل ناصف',
+      culpritId: 'suspect-1',
+      suspects: [
+        { id: 'suspect-1', name: 'اسم جديد أول', isCulprit: true },
+        { id: 'suspect-2', name: 'اسم جديد ثانٍ', isCulprit: false },
+        { id: 'suspect-3', name: 'اسم جديد ثالث', isCulprit: false },
+        { id: 'suspect-4', name: 'اسم جديد رابع', isCulprit: false },
+      ],
+    },
+    'manor',
+  );
+  assert.notEqual(validateCaseNovelty(reusedVictim, history), null);
+
+  // Novelty failure surfaces as a generation failure (host decision flow),
+  // never a silent engine switch.
+  await assert.rejects(
+    () => generateAiCaseWithValidation(async () => reusedSuspect, history),
+    (err: unknown) => err instanceof AiCaseGenerationError,
+  );
+  const accepted = await generateAiCaseWithValidation(async () => fresh, history);
+  assert.equal(accepted.victimName, 'ضحية مختلفة تماماً');
 });
