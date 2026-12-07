@@ -1,29 +1,39 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
+  Check,
   ChevronDown,
   ChevronUp,
+  Eye,
   FileSearch,
   HelpCircle,
+  Lightbulb,
+  Lock,
   LogOut,
   MessageSquare,
   Pin,
   Search,
   Send,
   Share2,
+  ShieldCheck,
   UserCheck,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import type {
   CasePublic,
   ClueCategory,
+  CluePublic,
   PlayerInfo,
   RoomPublicState,
+  SuspectPublic,
 } from '../shared/types';
 import { DIFFICULTY_CONFIG } from '../game/rules';
+import { SceneBoard } from './SceneBoard';
 import { SuspectPortrait } from './SuspectPortrait';
 import { PhaseTimer } from './PhaseTimer';
+import { CATEGORY_LABELS_SHORT, categoryIcon, professionIcon } from './gameIcons';
 import { soundFx } from '../utils/sound';
 
 interface InvestigationScreenProps {
@@ -46,14 +56,32 @@ interface InvestigationScreenProps {
   onLeaveRoom: () => void;
 }
 
-const CATEGORY_LABELS: Record<'all' | ClueCategory, string> = {
-  all: 'الكل',
-  scene: 'مسرح الجريمة',
-  forensic: 'الطب الشرعي',
-  records: 'السجلات والوثائق',
+type SuspicionTag = 'neutral' | 'prime' | 'cleared';
+type PanelTab = 'clue' | 'interrogate' | 'board';
+type MobileTab = PanelTab | 'chat';
+
+const TAG_STYLES: Record<SuspicionTag, string> = {
+  prime: 'border-[#DC2626] bg-[#DC2626]/20 text-[#FCA5A5]',
+  neutral: 'border-[#2F3646] bg-[#14171F] text-[#B8B0A0]',
+  cleared: 'border-[#10B981] bg-[#10B981]/15 text-[#6EE7B7]',
 };
 
-type SuspicionTag = 'neutral' | 'prime' | 'cleared';
+function ExpandableText({ text, threshold = 160 }: { text: string; threshold?: number }) {
+  const [expanded, setExpanded] = useState(false);
+  if (text.length <= threshold) return <>{text}</>;
+  return (
+    <>
+      {expanded ? text : `${text.slice(0, threshold)}…`}
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="mr-1.5 font-bold text-[#C89B3C] hover:underline"
+      >
+        {expanded ? 'أقل' : 'المزيد'}
+      </button>
+    </>
+  );
+}
 
 export function InvestigationScreen({
   room,
@@ -74,16 +102,19 @@ export function InvestigationScreen({
   onSendChat,
   onLeaveRoom,
 }: InvestigationScreenProps) {
-  const [activeTab, setActiveTab] = useState<'clues' | 'interrogate' | 'board' | 'chat'>('clues');
-  const [clueFilter, setClueFilter] = useState<'all' | ClueCategory>('all');
-  const [selectedSuspectId, setSelectedSuspectId] = useState<string>(
-    caseData.suspects[0]?.id || ''
-  );
+  const [activeTab, setActiveTab] = useState<MobileTab>('clue');
+  const [selectedClueId, setSelectedClueId] = useState<string | null>(null);
+  const [selectedSuspectId, setSelectedSuspectId] = useState<string>(caseData.suspects[0]?.id || '');
+  const [clueDetailExpanded, setClueDetailExpanded] = useState(false);
+  const [alibiExpanded, setAlibiExpanded] = useState(false);
+  const [showCustomQuestion, setShowCustomQuestion] = useState(false);
   const [customQuestion, setCustomQuestion] = useState('');
   const [chatText, setChatText] = useState('');
   const [suspectNotes, setSuspectNotes] = useState<Record<string, SuspicionTag>>({});
   const [lastSeenChatCount, setLastSeenChatCount] = useState<number>(room.chat.length);
+  const [showTwistDetail, setShowTwistDetail] = useState(false);
   const [showPastTwists, setShowPastTwists] = useState(false);
+  const [expandedTwistRound, setExpandedTwistRound] = useState<number | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const lastRoundRef = useRef<number>(room.round);
@@ -92,6 +123,7 @@ export function InvestigationScreen({
     if (room.round > lastRoundRef.current) {
       lastRoundRef.current = room.round;
       soundFx.playTwist();
+      setShowTwistDetail(false);
     }
   }, [room.round]);
 
@@ -102,9 +134,8 @@ export function InvestigationScreen({
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [room.chat.length, activeTab]);
 
-  const unreadChatCount =
-    activeTab === 'chat' ? 0 : Math.max(0, room.chat.length - lastSeenChatCount);
-  const workspaceTab = activeTab === 'chat' ? 'clues' : activeTab;
+  const panel: PanelTab = activeTab === 'chat' ? 'clue' : activeTab;
+  const unreadChatCount = activeTab === 'chat' ? 0 : Math.max(0, room.chat.length - lastSeenChatCount);
 
   const connectedPlayers = room.players.filter((p) => p.connected);
   const readyCount = connectedPlayers.filter((p) => p.ready).length;
@@ -113,38 +144,43 @@ export function InvestigationScreen({
     .filter((t) => t.round < room.round)
     .sort((a, b) => b.round - a.round);
 
-  const visibleClues = caseData.clues.filter((clue) => {
-    if (clue.roundAvailable > room.round) return false;
-    if (clueFilter === 'all') return true;
-    return clue.category === clueFilter;
-  });
+  const visibleClues = useMemo(
+    () => caseData.clues.filter((clue) => !clue.locked && clue.roundAvailable <= room.round),
+    [caseData.clues, room.round],
+  );
+  const selectedClue: CluePublic | null =
+    visibleClues.find((c) => c.id === selectedClueId) ??
+    visibleClues.find((c) => c.discoveredById === null) ??
+    visibleClues[0] ??
+    null;
 
-  const lockedFutureCount = caseData.clues.filter(
-    (c) => c.roundAvailable > room.round
-  ).length;
-
-  const selectedSuspect =
-    caseData.suspects.find((s) => s.id === selectedSuspectId) ||
-    caseData.suspects[0];
+  const selectedSuspect: SuspectPublic | undefined =
+    caseData.suspects.find((s) => s.id === selectedSuspectId) || caseData.suspects[0];
 
   const sharedClues = caseData.clues.filter((c) => c.shared && c.detail);
   const sharedInterrogations = room.interrogations.filter((i) => i.shared);
+  const suspectInterrogations = room.interrogations.filter(
+    (i) => i.suspectId === selectedSuspect?.id,
+  );
 
   const maxActionPoints = DIFFICULTY_CONFIG[room.difficulty].actionPoints;
   const perkFreeFor = (category: ClueCategory) =>
     !currentPlayer.rolePerkUsed &&
     ((currentPlayer.role === 'forensic' && category === 'forensic') ||
       (currentPlayer.role === 'analyst' && category === 'records'));
-  const freePresetAvailable =
-    currentPlayer.role === 'interrogator' && !currentPlayer.rolePerkUsed;
-  const perkLabel =
-    currentPlayer.role === 'lead'
-      ? currentPlayer.rolePerkUsed
-        ? 'قدرة التمديد مستخدمة'
-        : 'تمديد الوقت متاح'
-      : currentPlayer.rolePerkUsed
-        ? 'قدرة الدور مستخدمة هذه الجولة'
-        : 'قدرة الدور متاحة';
+  const freePresetAvailable = currentPlayer.role === 'interrogator' && !currentPlayer.rolePerkUsed;
+
+  const selectClue = (clueId: string) => {
+    setSelectedClueId(clueId);
+    setClueDetailExpanded(false);
+    setActiveTab('clue');
+  };
+
+  const selectSuspect = (suspectId: string) => {
+    setSelectedSuspectId(suspectId);
+    setAlibiExpanded(false);
+    setActiveTab('interrogate');
+  };
 
   const handleAskCustom = (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,6 +195,14 @@ export function InvestigationScreen({
     if (!chatText.trim()) return;
     onSendChat(chatText);
     setChatText('');
+  };
+
+  const cycleTag = (suspectId: string) => {
+    setSuspectNotes((prev) => {
+      const current = prev[suspectId] || 'neutral';
+      const next: SuspicionTag = current === 'neutral' ? 'prime' : current === 'prime' ? 'cleared' : 'neutral';
+      return { ...prev, [suspectId]: next };
+    });
   };
 
   return (
@@ -177,8 +221,6 @@ export function InvestigationScreen({
                 {caseData.title}
               </h1>
             </div>
-
-            {/* Mobile Utility Icons */}
             <div className="flex lg:hidden items-center gap-1.5 shrink-0">
               <button
                 type="button"
@@ -207,9 +249,7 @@ export function InvestigationScreen({
             </div>
           </div>
 
-          {/* Live HUD Metrics & Controls */}
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3">
-            {/* Round Counter */}
             <div className="rounded-lg border border-[#2A303E] bg-[#14171F] px-2.5 sm:px-3 py-1.5 text-center shrink-0">
               <span className="block text-[10px] text-[#9A9386]">المرحلة</span>
               <span className="font-mono-tabular text-xs sm:text-sm font-bold text-[#F4EFE6]">
@@ -217,10 +257,8 @@ export function InvestigationScreen({
               </span>
             </div>
 
-            {/* Phase Timer */}
             <PhaseTimer phaseEndsAt={room.phaseEndsAt} phaseDurationMs={room.phaseDurationMs} />
 
-            {/* Action Points Pips */}
             <div
               className="flex items-center gap-2 rounded-lg border border-[#2A303E] bg-[#14171F] px-2.5 sm:px-3 py-1.5 shrink-0"
               aria-label={`نقاط التحقيق المتبقية ${currentPlayer.actionPoints} من ${maxActionPoints}`}
@@ -247,12 +285,14 @@ export function InvestigationScreen({
               </div>
             </div>
 
-            {/* Case score + role perk */}
             <div className="rounded-lg border border-[#2A303E] bg-[#14171F] px-2.5 sm:px-3 py-1.5 shrink-0">
               <span className="block text-[10px] text-[#9A9386]">نقاطك في القضية</span>
               <span className="font-mono-tabular text-xs sm:text-sm font-bold text-[#F4EFE6]">
                 {currentPlayer.caseScore}
-                <span className="text-[#9A9386]"> · {perkLabel}</span>
+                <span className="text-[#9A9386]">
+                  {' · '}
+                  {currentPlayer.rolePerkUsed ? 'القدرة مستخدمة' : 'القدرة متاحة'}
+                </span>
               </span>
             </div>
 
@@ -283,7 +323,6 @@ export function InvestigationScreen({
               </button>
             )}
 
-            {/* Ready / Next Round CTA (latches once ready) */}
             <button
               type="button"
               disabled={currentPlayer.ready || !connected}
@@ -312,7 +351,6 @@ export function InvestigationScreen({
             >
               <HelpCircle className="h-4 w-4" />
             </button>
-
             <button
               type="button"
               onClick={onToggleMute}
@@ -321,7 +359,6 @@ export function InvestigationScreen({
             >
               {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
-
             <button
               type="button"
               onClick={onLeaveRoom}
@@ -334,55 +371,50 @@ export function InvestigationScreen({
         </div>
       </header>
 
-      {/* Main Content Grid */}
       <main className="mx-auto w-full max-w-7xl flex-1 px-3.5 pt-3.5 pb-24 sm:p-4 sm:pb-24 lg:p-6 lg:pb-6 space-y-4">
-        {/* Mid-Case Plot Twist Alert */}
+        {/* Compact twist chip */}
         {currentTwist && (
-          <div
-            role="status"
-            className="rounded-xl border border-[#C89B3C]/50 bg-[#1B1710] px-4 py-3 sm:px-5 sm:py-3.5 space-y-2.5"
-          >
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div role="status" className="rounded-xl border border-[#C89B3C]/50 bg-[#1B1710] px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Zap className="h-4 w-4 shrink-0 text-[#FBBF24]" aria-hidden />
               <h2 className="text-sm font-bold text-[#FBBF24]">{currentTwist.title}</h2>
-              <span className="font-mono-tabular text-xs text-[#C89B3C]">
+              <span className="font-mono-tabular text-[11px] text-[#C89B3C]">
                 انقلاب الجولة {currentTwist.round} من {room.maxRounds}
               </span>
+              <button
+                type="button"
+                aria-expanded={showTwistDetail}
+                onClick={() => setShowTwistDetail((prev) => !prev)}
+                className="mr-auto flex min-h-[36px] items-center gap-1 rounded-full border border-[#C89B3C]/40 px-2.5 py-1 text-[11px] font-bold text-[#E8C97A] hover:bg-[#C89B3C]/10"
+              >
+                {showTwistDetail ? 'إخفاء' : 'ماذا حدث؟'}
+                {showTwistDetail ? <ChevronUp className="h-3.5 w-3.5" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden />}
+              </button>
             </div>
-            <p className="text-xs sm:text-sm leading-relaxed text-[#E5DEC9]">{currentTwist.description}</p>
-
+            {showTwistDetail && (
+              <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#E5DEC9]">{currentTwist.description}</p>
+            )}
             {previousTwists.length > 0 && (
-              <div className="border-t border-[#C89B3C]/20 pt-2">
+              <div className="mt-1.5">
                 <button
                   type="button"
                   aria-expanded={showPastTwists}
                   onClick={() => setShowPastTwists((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C89B3C] hover:text-[#FBBF24] transition-colors"
+                  className="inline-flex min-h-[32px] items-center gap-1.5 text-[11px] font-semibold text-[#C89B3C] hover:text-[#FBBF24]"
                 >
-                  <span>
-                    {showPastTwists
-                      ? 'إخفاء سجل الانقلابات السابقة'
-                      : `مراجعة تطورات الجولات السابقة (${previousTwists.length})`}
-                  </span>
-                  {showPastTwists ? (
-                    <ChevronUp className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  )}
+                  {showPastTwists ? 'إخفاء الانقلابات السابقة' : `الانقلابات السابقة (${previousTwists.length})`}
+                  {showPastTwists ? <ChevronUp className="h-3.5 w-3.5" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden />}
                 </button>
-
                 {showPastTwists && (
-                  <div className="mt-2.5 space-y-2">
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {previousTwists.map((twist) => (
-                      <div
+                      <span
                         key={twist.round}
-                        className="rounded-lg border border-[#2A303E] bg-[#0C0E12]/70 px-3 py-2 space-y-1"
+                        className="rounded-full border border-[#2A303E] bg-[#0C0E12]/70 px-2.5 py-1 text-[11px] text-[#B8B0A0]"
+                        title={twist.description}
                       >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-bold text-[#E5DEC9]">{twist.title}</span>
-                          <span className="font-mono-tabular text-[#9A9386]">جولة {twist.round}</span>
-                        </div>
-                        <p className="text-xs leading-relaxed text-[#B8B0A0]">{twist.description}</p>
-                      </div>
+                        جولة {twist.round}: {twist.title}
+                      </span>
                     ))}
                   </div>
                 )}
@@ -401,149 +433,233 @@ export function InvestigationScreen({
         )}
 
         <div className="grid gap-5 lg:gap-6 lg:grid-cols-12 items-start">
-          {/* Investigation Workspace (8 cols) */}
+          {/* Main column: scene board + lineup + contextual panel */}
           <section className={`lg:col-span-8 space-y-4 ${activeTab === 'chat' ? 'hidden lg:block' : 'block'}`}>
-            {/* Desktop Primary Tabs */}
+            <SceneBoard
+              settingKey={caseData.settingKey}
+              title={caseData.title}
+              clues={caseData.clues}
+              currentRound={room.round}
+              currentPlayerId={currentPlayer.id}
+              selectedClueId={selectedClue?.id ?? null}
+              onSelectClue={selectClue}
+            />
+
+            {/* Quick clue chips (list access alongside the markers) */}
+            <div className="flex gap-1.5 overflow-x-auto pb-1" role="list" aria-label="أدلة الجولة الحالية">
+              {visibleClues.map((clue) => {
+                const Icon = categoryIcon(clue.category);
+                const selected = clue.id === selectedClue?.id;
+                const undiscovered = clue.discoveredById === null;
+                return (
+                  <button
+                    key={clue.id}
+                    type="button"
+                    role="listitem"
+                    aria-pressed={selected}
+                    onClick={() => selectClue(clue.id)}
+                    className={`flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                      selected
+                        ? 'border-[#C89B3C] bg-[#C89B3C] text-[#0C0E12]'
+                        : undiscovered
+                          ? 'border-[#C89B3C]/50 bg-[#14171F] text-[#E8C97A] hover:border-[#C89B3C]'
+                          : 'border-[#2A303E] bg-[#14171F] text-[#B8B0A0] hover:border-[#3E4759]'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    <span className="max-w-[140px] truncate">{undiscovered ? '؟' : ''} {clue.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Suspect lineup */}
+            <div>
+              <h2 className="mb-2 text-sm font-bold text-[#F4EFE6]">
+                المشتبه بهم <span className="text-[11px] font-semibold text-[#9A9386]">(اضغط صورة للاستجواب)</span>
+              </h2>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+                {caseData.suspects.map((suspect) => {
+                  const active = suspect.id === selectedSuspect?.id && panel === 'interrogate';
+                  const tag = suspectNotes[suspect.id] || 'neutral';
+                  const ProfessionIcon = professionIcon(suspect.title);
+                  const statementCount = room.interrogations.filter((i) => i.suspectId === suspect.id).length;
+                  return (
+                    <div
+                      key={suspect.id}
+                      className={`relative overflow-hidden rounded-xl border-2 bg-[#14171F] transition-colors ${
+                        active ? 'border-[#C89B3C]' : TAG_STYLES[tag].split(' ')[0]
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => selectSuspect(suspect.id)}
+                        aria-pressed={active}
+                        aria-label={`استجواب ${suspect.name}`}
+                        className="flex w-full flex-col items-center gap-1.5 p-3 text-center"
+                      >
+                        <SuspectPortrait
+                          variant={suspect.avatarVariant}
+                          name={suspect.name}
+                          title={suspect.title}
+                          age={suspect.age}
+                          size="lg"
+                        />
+                        <span className="w-full truncate text-sm font-bold text-[#F4EFE6]">{suspect.name}</span>
+                        <span className="flex w-full items-center justify-center gap-1 text-[11px] font-semibold text-[#C89B3C]">
+                          <ProfessionIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                          <span className="truncate">{suspect.title}</span>
+                        </span>
+                        {statementCount > 0 && (
+                          <span className="rounded-full bg-[#0C0E12]/80 px-2 py-0.5 text-[10px] font-semibold text-[#B8B0A0]">
+                            {statementCount} إفادة
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cycleTag(suspect.id)}
+                        aria-label={`تصنيف ${suspect.name}: ${tag === 'prime' ? 'مشتبه رئيسي' : tag === 'cleared' ? 'مستبعد' : 'محايد'} — اضغط للتبديل`}
+                        className={`absolute left-1.5 top-1.5 flex min-h-[32px] items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${TAG_STYLES[tag]}`}
+                      >
+                        {tag === 'prime' ? 'مشتبه' : tag === 'cleared' ? 'مستبعد' : 'محايد'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Panel tabs */}
             <div
               role="tablist"
               aria-label="أقسام التحقيق"
-              className="hidden lg:grid grid-cols-3 gap-1 rounded-xl border border-[#2A303E] bg-[#14171F] p-1"
+              className="grid grid-cols-3 gap-1 rounded-xl border border-[#2A303E] bg-[#14171F] p-1"
             >
               <button
                 type="button"
                 role="tab"
-                aria-selected={workspaceTab === 'clues'}
-                onClick={() => {
-                  soundFx.playClick();
-                  setActiveTab('clues');
-                }}
-                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
-                  workspaceTab === 'clues'
-                    ? 'bg-[#C89B3C] text-[#0C0E12]'
-                    : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
+                aria-selected={panel === 'clue'}
+                onClick={() => setActiveTab('clue')}
+                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${
+                  panel === 'clue' ? 'bg-[#C89B3C] text-[#0C0E12]' : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
                 }`}
               >
-                <FileSearch className="h-4 w-4 shrink-0" />
-                <span>الأدلة ({visibleClues.length})</span>
+                <FileSearch className="h-4 w-4 shrink-0" aria-hidden />
+                <span>الدليل</span>
               </button>
-
               <button
                 type="button"
                 role="tab"
-                aria-selected={workspaceTab === 'interrogate'}
-                onClick={() => {
-                  soundFx.playClick();
-                  setActiveTab('interrogate');
-                }}
-                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
-                  workspaceTab === 'interrogate'
-                    ? 'bg-[#C89B3C] text-[#0C0E12]'
-                    : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
+                aria-selected={panel === 'interrogate'}
+                onClick={() => setActiveTab('interrogate')}
+                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${
+                  panel === 'interrogate' ? 'bg-[#C89B3C] text-[#0C0E12]' : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
                 }`}
               >
-                <UserCheck className="h-4 w-4 shrink-0" />
-                <span>استجواب المشتبه بهم</span>
+                <UserCheck className="h-4 w-4 shrink-0" aria-hidden />
+                <span>الاستجواب</span>
               </button>
-
               <button
                 type="button"
                 role="tab"
-                aria-selected={workspaceTab === 'board'}
-                onClick={() => {
-                  soundFx.playClick();
-                  setActiveTab('board');
-                }}
-                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
-                  workspaceTab === 'board'
-                    ? 'bg-[#C89B3C] text-[#0C0E12]'
-                    : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
+                aria-selected={panel === 'board'}
+                onClick={() => setActiveTab('board')}
+                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${
+                  panel === 'board' ? 'bg-[#C89B3C] text-[#0C0E12]' : 'text-[#B8B0A0] hover:text-[#F4EFE6]'
                 }`}
               >
-                <Pin className="h-4 w-4 shrink-0" />
-                <span>اللوحة المشتركة ({sharedClues.length + sharedInterrogations.length})</span>
+                <Pin className="h-4 w-4 shrink-0" aria-hidden />
+                <span>اللوحة ({sharedClues.length + sharedInterrogations.length})</span>
               </button>
             </div>
 
-            {/* TAB 1: CLUES */}
-            {workspaceTab === 'clues' && (
-              <div className="space-y-4">
-                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3">
-                  <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 rounded-lg border border-[#2A303E] bg-[#14171F] p-1 w-full sm:w-auto">
-                    {(['all', 'scene', 'forensic', 'records'] as const).map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setClueFilter(cat)}
-                        className={`min-h-[40px] sm:min-h-[34px] rounded-md px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                          clueFilter === cat
-                            ? 'bg-[#262C38] text-[#F4EFE6]'
-                            : 'text-[#9A9386] hover:text-[#F4EFE6]'
-                        }`}
-                      >
-                        {CATEGORY_LABELS[cat]}
-                      </button>
-                    ))}
-                  </div>
-
-                  {lockedFutureCount > 0 && (
-                    <span className="text-xs text-[#9A9386]">
-                      يوجد {lockedFutureCount} أدلة إضافية ستنكشف في الجولات القادمة
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid gap-3.5 sm:gap-4 sm:grid-cols-2">
-                  {visibleClues.map((clue) => {
+            {/* PANEL: selected clue */}
+            {panel === 'clue' && (
+              <div className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 sm:p-5">
+                {!selectedClue ? (
+                  <p className="text-center text-sm text-[#9A9386]">لا أدلة متاحة بعد في هذه الجولة.</p>
+                ) : (
+                  (() => {
+                    const clue = selectedClue;
+                    const Icon = categoryIcon(clue.category);
                     const discoveredByMe = clue.discoveredById === currentPlayer.id;
-                    const discoveredByOther =
-                      clue.discoveredById !== null && !discoveredByMe;
-
+                    const discoveredByOther = clue.discoveredById !== null && !discoveredByMe;
+                    const undiscovered = clue.discoveredById === null;
                     return (
-                      <article
-                        key={clue.id}
-                        className="flex flex-col justify-between rounded-xl border border-[#2A303E] bg-[#14171F] p-4 sm:p-5 space-y-3.5 sm:space-y-4"
-                      >
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2 text-xs text-[#9A9386]">
-                            <span className="truncate">{CATEGORY_LABELS[clue.category]} · {clue.locationHint}</span>
-                            <span className="font-mono-tabular shrink-0">جولة {clue.roundAvailable}</span>
-                          </div>
-                          <h3 className="text-base font-bold text-[#F4EFE6]">{clue.title}</h3>
-
-                          {clue.detail ? (
-                            <p className="rounded-lg border border-[#262C38] bg-[#0C0E12]/70 p-3 text-sm leading-relaxed text-[#E5DEC9]">
-                              {clue.detail}
-                            </p>
-                          ) : discoveredByOther ? (
-                            <p className="text-xs text-[#9A9386]">
-                              تم فحص هذا الدليل بواسطة <strong className="text-[#E5DEC9]">{clue.discoveredByName}</strong> ولم يُنشر على اللوحة المشتركة بعد. يمكنك قراءته سرًا بنقطة تحقيق واحدة.
-                            </p>
-                          ) : (
-                            <p className="text-xs text-[#9A9386]">
-                              {perkFreeFor(clue.category)
-                                ? 'دليل مغلق في الموقع. قدرة دورك تجعل فحصه مجانيًا هذه الجولة.'
-                                : 'دليل مغلق في الموقع. يتطلب ١ نقطة تحقيق لفتحه وقراءة محتواه.'}
-                            </p>
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="flex items-center gap-1.5 rounded-full border border-[#C89B3C]/40 bg-[#C89B3C]/10 px-2.5 py-1 text-[11px] font-bold text-[#E8C97A]">
+                            <Icon className="h-3.5 w-3.5" aria-hidden />
+                            {CATEGORY_LABELS_SHORT[clue.category]}
+                          </span>
+                          <span className="rounded-full border border-[#2F3646] bg-[#0C0E12]/70 px-2.5 py-1 text-[11px] text-[#B8B0A0]">
+                            {clue.locationHint}
+                          </span>
+                          <span className="font-mono-tabular rounded-full border border-[#2F3646] bg-[#0C0E12]/70 px-2.5 py-1 text-[11px] text-[#B8B0A0]">
+                            جولة {clue.roundAvailable}
+                          </span>
+                          {clue.shared && (
+                            <span className="flex items-center gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/10 px-2.5 py-1 text-[11px] font-bold text-[#6EE7B7]">
+                              <Check className="h-3.5 w-3.5" aria-hidden />
+                              على اللوحة المشتركة
+                            </span>
                           )}
                         </div>
 
-                        <div className="pt-2 border-t border-[#262C38]">
-                          {clue.discoveredById === null ? (
+                        <h3 className="text-lg font-bold text-[#F4EFE6]">{clue.title}</h3>
+
+                        {clue.detail ? (
+                          <div className="space-y-2.5">
+                            <p className="rounded-lg border border-[#C89B3C]/30 bg-[#1B1710] px-3 py-2.5 text-base font-bold leading-relaxed text-[#F4EFE6]">
+                              {clue.summary ?? clue.title}
+                            </p>
+                            <button
+                              type="button"
+                              aria-expanded={clueDetailExpanded}
+                              onClick={() => setClueDetailExpanded((prev) => !prev)}
+                              className="flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#2F3646] px-3 py-1.5 text-xs font-bold text-[#C89B3C] hover:border-[#C89B3C]"
+                            >
+                              {clueDetailExpanded ? 'إخفاء التفاصيل' : 'التفاصيل الكاملة'}
+                              {clueDetailExpanded ? <ChevronUp className="h-4 w-4" aria-hidden /> : <ChevronDown className="h-4 w-4" aria-hidden />}
+                            </button>
+                            {clueDetailExpanded && (
+                              <p className="rounded-lg border border-[#262C38] bg-[#0C0E12]/70 p-3 text-sm leading-relaxed text-[#E5DEC9]">
+                                {clue.detail}
+                              </p>
+                            )}
+                            {clue.discoveredByName && (
+                              <p className="text-[11px] text-[#9A9386]">اكتشفه: {clue.discoveredByName}</p>
+                            )}
+                          </div>
+                        ) : discoveredByOther ? (
+                          <p className="flex items-center gap-2 text-sm text-[#B8B0A0]">
+                            <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" aria-hidden />
+                            فحصه {clue.discoveredByName} ولم يُشاركه بعد. يمكنك قراءته سراً بنقطة واحدة.
+                          </p>
+                        ) : (
+                          <p className="flex items-center gap-2 text-sm text-[#B8B0A0]">
+                            <Search className="h-4 w-4 shrink-0 text-[#C89B3C]" aria-hidden />
+                            {perkFreeFor(clue.category)
+                              ? 'دليل مغلق في الموقع — فحصه مجاني بقدرة دورك هذه الجولة.'
+                              : 'دليل مغلق في الموقع — افحصه بنقطة تحقيق واحدة.'}
+                          </p>
+                        )}
+
+                        <div className="border-t border-[#262C38] pt-3">
+                          {undiscovered ? (
                             <button
                               type="button"
                               disabled={!connected || (currentPlayer.actionPoints < 1 && !perkFreeFor(clue.category))}
                               onClick={() => {
                                 soundFx.playClueFound();
                                 onInspectClue(clue.id);
+                                setClueDetailExpanded(false);
                               }}
-                              className="min-h-[44px] flex w-full items-center justify-center gap-2 rounded-lg bg-[#C89B3C] px-4 py-2.5 text-xs font-bold text-[#0C0E12] transition-colors hover:bg-[#D4AA4D] disabled:cursor-not-allowed disabled:bg-[#262C38] disabled:text-[#7E8594] whitespace-nowrap"
+                              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-[#C89B3C] px-4 py-2.5 text-sm font-bold text-[#0C0E12] transition-colors hover:bg-[#D4AA4D] disabled:cursor-not-allowed disabled:bg-[#262C38] disabled:text-[#7E8594]"
                             >
-                              <Search className="h-3.5 w-3.5" />
-                              <span>
-                                {perkFreeFor(clue.category)
-                                  ? 'فحص الدليل (مجاني بقدرة الدور)'
-                                  : 'فحص الدليل (١ نقطة · +١٠ نقاط شرف)'}
-                              </span>
+                              <Search className="h-4 w-4" aria-hidden />
+                              {perkFreeFor(clue.category) ? 'فحص الدليل (مجاني)' : 'فحص الدليل (١ نقطة)'}
                             </button>
                           ) : discoveredByMe && !clue.shared ? (
                             <button
@@ -553,15 +669,11 @@ export function InvestigationScreen({
                                 soundFx.playClick();
                                 onShareClue(clue.id);
                               }}
-                              className="min-h-[44px] flex w-full items-center justify-center gap-2 rounded-lg border border-[#C89B3C] bg-[#C89B3C]/10 px-4 py-2.5 text-xs font-bold text-[#C89B3C] transition-colors hover:bg-[#C89B3C]/20 disabled:opacity-50 whitespace-nowrap"
+                              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-[#C89B3C] bg-[#C89B3C]/10 px-4 py-2.5 text-sm font-bold text-[#C89B3C] transition-colors hover:bg-[#C89B3C]/20 disabled:opacity-50"
                             >
-                              <Share2 className="h-3.5 w-3.5" />
-                              <span>مشاركة مع الفريق (+٦ نقاط شرف)</span>
+                              <Share2 className="h-4 w-4" aria-hidden />
+                              مشاركة مع الفريق (+٦ نقاط)
                             </button>
-                          ) : clue.shared ? (
-                            <p className="py-1 text-center text-xs font-semibold text-[#10B981]">
-                              منشور على اللوحة المشتركة (بواسطة {clue.discoveredByName})
-                            </p>
                           ) : discoveredByOther && !clue.viewedByMe ? (
                             <button
                               type="button"
@@ -570,94 +682,76 @@ export function InvestigationScreen({
                                 soundFx.playClick();
                                 onInspectClue(clue.id);
                               }}
-                              className="min-h-[44px] flex w-full items-center justify-center gap-2 rounded-lg border border-[#2F3646] px-4 py-2.5 text-xs font-bold text-[#E5DEC9] transition-colors hover:border-[#C89B3C] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-[#2F3646] px-4 py-2.5 text-sm font-bold text-[#E5DEC9] transition-colors hover:border-[#C89B3C] disabled:cursor-not-allowed disabled:opacity-50"
                             >
-                              <Search className="h-3.5 w-3.5" />
-                              <span>قراءة خاصة سرًا (١ نقطة)</span>
+                              <Eye className="h-4 w-4" aria-hidden />
+                              قراءة خاصة سراً (١ نقطة)
                             </button>
-                          ) : (
-                            <p className="py-1 text-center text-xs text-[#9A9386]">
-                              في حوزة {clue.discoveredByName}
+                          ) : clue.shared ? (
+                            <p className="flex items-center justify-center gap-1.5 py-1 text-center text-xs font-semibold text-[#10B981]">
+                              <ShieldCheck className="h-4 w-4" aria-hidden />
+                              منشور على اللوحة المشتركة (بواسطة {clue.discoveredByName})
                             </p>
+                          ) : (
+                            <p className="py-1 text-center text-xs text-[#9A9386]">في حوزة {clue.discoveredByName}</p>
                           )}
                         </div>
-                      </article>
+                      </div>
                     );
-                  })}
-                </div>
+                  })()
+                )}
               </div>
             )}
 
-            {/* TAB 2: INTERROGATE SUSPECTS */}
-            {workspaceTab === 'interrogate' && selectedSuspect && (
+            {/* PANEL: interrogation */}
+            {panel === 'interrogate' && selectedSuspect && (
               <div className="space-y-4">
-                {/* Suspect Selector Row */}
-                <div className="grid grid-cols-2 gap-2.5 sm:gap-3 sm:grid-cols-4">
-                  {caseData.suspects.map((suspect) => {
-                    const active = suspect.id === selectedSuspect.id;
-                    return (
-                      <button
-                        key={suspect.id}
-                        type="button"
-                        onClick={() => {
-                          soundFx.playClick();
-                          setSelectedSuspectId(suspect.id);
-                        }}
-                        className={`min-h-[56px] flex items-center gap-2.5 rounded-xl border p-2.5 sm:p-3 text-right transition-colors ${
-                          active
-                            ? 'border-[#C89B3C] bg-[#1C1A15]'
-                            : 'border-[#2A303E] bg-[#14171F] hover:border-[#3E4759]'
-                        }`}
-                      >
-                        <SuspectPortrait
-                          variant={suspect.avatarVariant}
-                          name={suspect.name}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-bold text-[#F4EFE6]">
-                            {suspect.name}
-                          </div>
-                          <div className="truncate text-[11px] text-[#9A9386]">
-                            {suspect.title}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Selected Suspect Profile + Question Form */}
                 <div className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 sm:p-5 space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#262C38] pb-4">
-                    <div className="flex items-center gap-3">
-                      <SuspectPortrait
-                        variant={selectedSuspect.avatarVariant}
-                        name={selectedSuspect.name}
-                        size="md"
-                      />
-                      <div className="min-w-0">
-                        <h3 className="text-base sm:text-lg font-bold text-[#F4EFE6]">
-                          {selectedSuspect.name}
-                        </h3>
-                        <p className="text-xs text-[#C89B3C]">
-                          {selectedSuspect.title} · {selectedSuspect.relationToVictim}
-                        </p>
-                        <p className="mt-1 text-xs leading-relaxed text-[#B8B0A0]">
-                          حجة الغياب: {selectedSuspect.alibi}
-                        </p>
+                  <div className="flex items-center gap-3">
+                    <SuspectPortrait
+                      variant={selectedSuspect.avatarVariant}
+                      name={selectedSuspect.name}
+                      title={selectedSuspect.title}
+                      age={selectedSuspect.age}
+                      size="xl"
+                    />
+                    <div className="min-w-0">
+                      <h3 className="truncate text-lg font-bold text-[#F4EFE6]">{selectedSuspect.name}</h3>
+                      <p className="flex items-center gap-1.5 text-sm font-semibold text-[#C89B3C]">
+                        {(() => {
+                          const ProfessionIcon = professionIcon(selectedSuspect.title);
+                          return <ProfessionIcon className="h-4 w-4 shrink-0" aria-hidden />;
+                        })()}
+                        <span className="truncate">{selectedSuspect.title}</span>
+                      </p>
+                      <span className="mt-1.5 inline-block rounded-full border border-[#2F3646] bg-[#0C0E12]/70 px-2 py-0.5 text-[11px] text-[#B8B0A0]">
+                        {selectedSuspect.relationToVictim}
+                      </span>
+                      <div>
+                        <button
+                          type="button"
+                          aria-expanded={alibiExpanded}
+                          onClick={() => setAlibiExpanded((prev) => !prev)}
+                          className="mt-2 flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#2F3646] px-3 py-1 text-[11px] font-bold text-[#C89B3C] hover:border-[#C89B3C]"
+                        >
+                          {alibiExpanded ? 'إخفاء الإفادة' : 'إفادته الأولية'}
+                          {alibiExpanded ? <ChevronUp className="h-3.5 w-3.5" aria-hidden /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden />}
+                        </button>
                       </div>
                     </div>
                   </div>
+                  {alibiExpanded && (
+                    <p className="rounded-lg bg-[#0C0E12]/70 px-3 py-2.5 text-sm leading-relaxed text-[#E5DEC9]">
+                      «{selectedSuspect.alibi}»
+                      <span className="mt-1 block text-[11px] text-[#9A9386]">{selectedSuspect.demeanor} · {selectedSuspect.age} عاماً</span>
+                    </p>
+                  )}
 
-                  {/* Quick Suggested Questions */}
                   <div className="space-y-2">
                     <p className="text-xs font-semibold text-[#9A9386]">
-                      {freePresetAvailable
-                        ? 'أسئلة سريعة (أول سؤال مجاني بقدرة المستجوب):'
-                        : 'أسئلة سريعة (١ نقطة تحقيق للسؤال):'}
+                      {freePresetAvailable ? 'أسئلة سريعة (الأول مجاني بقدرة المستجوب):' : 'أسئلة سريعة (١ نقطة للسؤال):'}
                     </p>
-                    <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-2">
                       {selectedSuspect.suggestedQuestions.map((q, qIdx) => (
                         <button
                           key={qIdx}
@@ -667,78 +761,93 @@ export function InvestigationScreen({
                             soundFx.playClick();
                             onInterrogateSuspect(selectedSuspect.id, q, qIdx);
                           }}
-                          className="min-h-[42px] w-full sm:w-auto rounded-lg border border-[#2F3646] bg-[#0C0E12]/80 px-3 py-2 text-xs text-[#E5DEC9] transition-colors hover:border-[#C89B3C] disabled:opacity-50 disabled:cursor-not-allowed text-right"
+                          className="min-h-[44px] rounded-full border border-[#2F3646] bg-[#0C0E12]/80 px-4 py-2 text-xs font-semibold text-[#E5DEC9] transition-colors hover:border-[#C89B3C] disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {q}
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        aria-expanded={showCustomQuestion}
+                        onClick={() => setShowCustomQuestion((prev) => !prev)}
+                        className="min-h-[44px] rounded-full border border-dashed border-[#C89B3C]/50 px-4 py-2 text-xs font-bold text-[#E8C97A] hover:bg-[#C89B3C]/10"
+                      >
+                        سؤال حر
+                      </button>
                     </div>
+                    {showCustomQuestion && (
+                      <form onSubmit={handleAskCustom} className="flex flex-col gap-2 sm:flex-row">
+                        <label htmlFor="custom-question" className="sr-only">
+                          اكتب سؤالاً مخصصاً للمشتبه به
+                        </label>
+                        <input
+                          id="custom-question"
+                          type="text"
+                          value={customQuestion}
+                          onChange={(e) => setCustomQuestion(e.target.value)}
+                          placeholder={`اسأل ${selectedSuspect.name} سؤالاً مباشراً...`}
+                          maxLength={180}
+                          className="min-h-[44px] flex-1 rounded-lg border border-[#2F3646] bg-[#0C0E12] px-4 py-2.5 text-base sm:text-sm text-[#F4EFE6] placeholder-[#6B7280] focus:border-[#C89B3C] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={currentPlayer.actionPoints < 1 || customQuestion.trim().length < 3}
+                          className="min-h-[44px] w-full shrink-0 whitespace-nowrap rounded-lg bg-[#C89B3C] px-4 py-2.5 text-xs font-bold text-[#0C0E12] transition-colors hover:bg-[#D4AA4D] disabled:cursor-not-allowed disabled:bg-[#262C38] disabled:text-[#7E8594] sm:w-auto"
+                        >
+                          استجواب (١ نقطة)
+                        </button>
+                      </form>
+                    )}
                   </div>
-
-                  {/* Custom Interrogation Input */}
-                  <form onSubmit={handleAskCustom} className="flex flex-col sm:flex-row gap-2">
-                    <label htmlFor="custom-question" className="sr-only">
-                      اكتب سؤالاً مخصصاً للمشتبه به
-                    </label>
-                    <input
-                      id="custom-question"
-                      type="text"
-                      value={customQuestion}
-                      onChange={(e) => setCustomQuestion(e.target.value)}
-                      placeholder={`اسأل ${selectedSuspect.name} سؤالاً مباشراً...`}
-                      maxLength={180}
-                      className="min-h-[44px] flex-1 rounded-lg border border-[#2F3646] bg-[#0C0E12] px-4 py-2.5 text-base sm:text-sm text-[#F4EFE6] placeholder-[#6B7280] focus:border-[#C89B3C] focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={
-                        currentPlayer.actionPoints < 1 || customQuestion.trim().length < 3
-                      }
-                      className="min-h-[44px] w-full sm:w-auto rounded-lg bg-[#C89B3C] px-4 py-2.5 text-xs font-bold text-[#0C0E12] transition-colors hover:bg-[#D4AA4D] disabled:cursor-not-allowed disabled:bg-[#262C38] disabled:text-[#7E8594] whitespace-nowrap shrink-0"
-                    >
-                      استجواب (١ نقطة)
-                    </button>
-                  </form>
                 </div>
 
-                {/* Interrogation Transcript Log */}
+                {/* Speech-bubble transcript for the selected suspect */}
                 <div className="space-y-3">
-                  <h4 className="text-sm font-bold text-[#E5DEC9]">محاضر الاستجواب</h4>
-                  {room.interrogations.length === 0 ? (
+                  <h4 className="text-sm font-bold text-[#E5DEC9]">إفادات {selectedSuspect.name}</h4>
+                  {suspectInterrogations.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-[#2A303E] p-6 text-center text-sm text-[#9A9386]">
-                      لم تُجرَ أي استجوابات حتى الآن. اختر سؤالاً أعلاه لاستجواب المشتبه به.
+                      لم يُستجوب بعد. اضغط سؤالاً أعلاه لبدء الاستجواب.
                     </div>
                   ) : (
-                    room.interrogations.map((entry) => (
-                      <article
-                        key={entry.id}
-                        className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 space-y-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9A9386]">
-                          <span>
-                            <strong className="text-[#C89B3C]">{entry.suspectName}</strong> · سأله {entry.playerName}
-                          </span>
-                          {entry.shared ? (
-                            <span className="text-[#10B981] font-semibold">منشور للفريق</span>
-                          ) : entry.playerId === currentPlayer.id ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                soundFx.playClick();
-                                onShareInterrogation(entry.id);
-                              }}
-                              className="text-[#C89B3C] hover:underline font-semibold"
-                            >
-                              مشاركة الإفادة مع الفريق
-                            </button>
-                          ) : null}
+                    suspectInterrogations.map((entry) => (
+                      <article key={entry.id} className="space-y-1.5">
+                        <p className="mr-10 rounded-2xl rounded-br-sm border border-[#2F3646] bg-[#0C0E12]/80 px-3.5 py-2 text-xs font-semibold text-[#B8B0A0]">
+                          {entry.playerName}: {entry.question}
+                        </p>
+                        <div className="ml-6 flex items-start gap-2">
+                          <SuspectPortrait
+                            variant={selectedSuspect.avatarVariant}
+                            name={selectedSuspect.name}
+                            title={selectedSuspect.title}
+                            age={selectedSuspect.age}
+                            size="sm"
+                          />
+                          <div className="min-w-0 flex-1 rounded-2xl rounded-bl-sm border border-[#C89B3C]/30 bg-[#1B1710] px-3.5 py-2.5">
+                            <p className="text-sm leading-relaxed text-[#F4EFE6]">
+                              <ExpandableText text={entry.answer} />
+                            </p>
+                            <div className="mt-1.5 flex items-center gap-3 text-[11px]">
+                              {entry.shared ? (
+                                <span className="flex items-center gap-1 font-semibold text-[#10B981]">
+                                  <Check className="h-3.5 w-3.5" aria-hidden />
+                                  منشور للفريق
+                                </span>
+                              ) : entry.playerId === currentPlayer.id ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    soundFx.playClick();
+                                    onShareInterrogation(entry.id);
+                                  }}
+                                  className="flex min-h-[32px] items-center gap-1 font-bold text-[#C89B3C] hover:underline"
+                                >
+                                  <Share2 className="h-3.5 w-3.5" aria-hidden />
+                                  مشاركة مع الفريق
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
                         </div>
-                        <p className="text-xs font-semibold text-[#B8B0A0]">
-                          س: {entry.question}
-                        </p>
-                        <p className="text-sm leading-relaxed text-[#F4EFE6]">
-                          «{entry.answer}»
-                        </p>
                       </article>
                     ))
                   )}
@@ -746,14 +855,14 @@ export function InvestigationScreen({
               </div>
             )}
 
-            {/* TAB 3: SHARED EVIDENCE BOARD & SUSPECT NOTES */}
-            {workspaceTab === 'board' && (
-              <div className="space-y-5 sm:space-y-6">
-                {/* Analyst contradiction hints (analyst role only) */}
+            {/* PANEL: shared evidence board */}
+            {panel === 'board' && (
+              <div className="space-y-4">
                 {currentPlayer.role === 'analyst' && caseData.analystHints.length > 0 && (
-                  <div className="rounded-xl border border-[#C89B3C]/40 bg-[#1B1710] p-4 sm:p-5 space-y-2">
-                    <h3 className="text-sm font-bold text-[#FBBF24]">
-                      تلميحات المحلل: تناقضات محتملة في الأدلة المشتركة
+                  <div className="rounded-xl border border-[#C89B3C]/40 bg-[#1B1710] p-4 space-y-2">
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-[#FBBF24]">
+                      <Lightbulb className="h-4 w-4" aria-hidden />
+                      تلميحات المحلل
                     </h3>
                     <ul className="space-y-1.5 text-xs leading-relaxed text-[#E5DEC9]">
                       {caseData.analystHints.map((hint, idx) => (
@@ -763,74 +872,26 @@ export function InvestigationScreen({
                   </div>
                 )}
 
-                {/* Evidence board grouped by suspect */}
-                <div className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 sm:p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-[#F4EFE6]">
-                    لوحة الأدلة: ما يربط كل مشتبه به
-                  </h3>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {caseData.suspects.map((suspect) => {
-                      const linkedClues = sharedClues.filter((c) =>
-                        c.detail?.includes(suspect.name)
-                      );
-                      const linkedStatements = sharedInterrogations.filter(
-                        (i) => i.suspectId === suspect.id
-                      );
-                      return (
-                        <div
-                          key={suspect.id}
-                          className="rounded-lg border border-[#262C38] bg-[#0C0E12]/70 p-3 space-y-2"
-                        >
-                          <div className="flex items-center gap-2">
-                            <SuspectPortrait variant={suspect.avatarVariant} name={suspect.name} size="sm" />
-                            <div className="min-w-0">
-                              <div className="truncate text-sm font-bold text-[#F4EFE6]">{suspect.name}</div>
-                              <div className="truncate text-[11px] text-[#9A9386]">
-                                حجة الغياب: {suspect.alibi}
-                              </div>
-                            </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {caseData.suspects.map((suspect) => {
+                    const linkedClues = sharedClues.filter((c) => c.detail?.includes(suspect.name));
+                    const linkedStatements = sharedInterrogations.filter((i) => i.suspectId === suspect.id);
+                    const tag = suspectNotes[suspect.id] || 'neutral';
+                    return (
+                      <div key={suspect.id} className="rounded-xl border border-[#2A303E] bg-[#14171F] p-3.5 space-y-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <SuspectPortrait
+                            variant={suspect.avatarVariant}
+                            name={suspect.name}
+                            title={suspect.title}
+                            age={suspect.age}
+                            size="md"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-bold text-[#F4EFE6]">{suspect.name}</div>
+                            <div className="truncate text-[11px] text-[#9A9386]">{suspect.title}</div>
                           </div>
-                          {linkedClues.length === 0 && linkedStatements.length === 0 ? (
-                            <p className="text-xs text-[#9A9386]">
-                              لا أدلة مشتركة تذكره بعد. شاركوا الأدلة لتظهر الروابط هنا.
-                            </p>
-                          ) : (
-                            <ul className="space-y-1.5 text-xs leading-relaxed text-[#D6CFC2]">
-                              {linkedClues.map((c) => (
-                                <li key={c.id}>
-                                  <span className="font-bold text-[#C89B3C]">{c.title}:</span> {c.detail}
-                                </li>
-                              ))}
-                              {linkedStatements.map((i) => (
-                                <li key={i.id}>
-                                  <span className="font-bold text-[#C89B3C]">إفادته:</span> «{i.answer}»
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Personal Deduction Tagger */}
-                <div className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 sm:p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-[#F4EFE6]">
-                    مفكرتك الاستنتاجية للمشتبه بهم
-                  </h3>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {caseData.suspects.map((s) => {
-                      const tag = suspectNotes[s.id] || 'neutral';
-                      return (
-                        <div
-                          key={s.id}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg border border-[#262C38] bg-[#0C0E12]/70 px-3 py-2.5"
-                        >
-                          <span className="truncate text-sm font-semibold text-[#F4EFE6]">
-                            {s.name}
-                          </span>
-                          <div className="grid grid-cols-3 sm:flex items-center gap-1 w-full sm:w-auto shrink-0">
+                          <div className="flex shrink-0 gap-1" role="group" aria-label={`تصنيف ${suspect.name}`}>
                             {(
                               [
                                 { val: 'prime', label: 'مشتبه' },
@@ -841,20 +902,10 @@ export function InvestigationScreen({
                               <button
                                 key={opt.val}
                                 type="button"
-                                onClick={() =>
-                                  setSuspectNotes((prev) => ({
-                                    ...prev,
-                                    [s.id]: opt.val,
-                                  }))
-                                }
-                                className={`min-h-[38px] sm:min-h-[30px] rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-                                  tag === opt.val
-                                    ? opt.val === 'prime'
-                                      ? 'bg-[#DC2626] text-white'
-                                      : opt.val === 'cleared'
-                                      ? 'bg-[#10B981] text-[#0C0E12]'
-                                      : 'bg-[#2F3646] text-[#F4EFE6]'
-                                    : 'text-[#9A9386] hover:text-[#F4EFE6]'
+                                aria-pressed={tag === opt.val}
+                                onClick={() => setSuspectNotes((prev) => ({ ...prev, [suspect.id]: opt.val }))}
+                                className={`min-h-[36px] rounded-full border px-2 py-1 text-[10px] font-bold transition-colors ${
+                                  tag === opt.val ? TAG_STYLES[opt.val] : 'border-[#2A303E] text-[#9A9386] hover:text-[#F4EFE6]'
                                 }`}
                               >
                                 {opt.label}
@@ -862,80 +913,75 @@ export function InvestigationScreen({
                             ))}
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
+                        {linkedClues.length === 0 && linkedStatements.length === 0 ? (
+                          <p className="text-[11px] text-[#9A9386]">لا أدلة مشتركة تذكره بعد.</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {linkedClues.map((c) => {
+                              const Icon = categoryIcon(c.category);
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => selectClue(c.id)}
+                                  className="flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#C89B3C]/40 bg-[#1B1710] px-2.5 py-1 text-[11px] font-semibold text-[#E5DEC9] hover:border-[#C89B3C]"
+                                >
+                                  <Icon className="h-3.5 w-3.5 shrink-0 text-[#C89B3C]" aria-hidden />
+                                  <span className="max-w-[170px] truncate">{c.summary ?? c.title}</span>
+                                </button>
+                              );
+                            })}
+                            {linkedStatements.map((i) => (
+                              <button
+                                key={i.id}
+                                type="button"
+                                onClick={() => selectSuspect(suspect.id)}
+                                className="flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#2F3646] bg-[#0C0E12]/80 px-2.5 py-1 text-[11px] font-semibold text-[#B8B0A0] hover:border-[#C89B3C]"
+                              >
+                                <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[#C89B3C]" aria-hidden />
+                                <span className="max-w-[170px] truncate">إفادة: {i.answer}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
 
-                {/* Pinned Clues & Shared Statements */}
-                <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-[#F4EFE6]">
-                    الأدلة والإفادات المنشورة للفريق
-                  </h3>
-                  {sharedClues.length === 0 && sharedInterrogations.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-[#2A303E] p-8 text-center text-sm text-[#9A9386]">
-                      اللوحة المشتركة فارغة حالياً. افحصوا الأدلة واضغطوا «مشاركة على اللوحة المشتركة» لتبادل المعلومات.
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {sharedClues.map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between text-xs text-[#C89B3C]">
-                            <span className="font-bold">{c.title}</span>
-                            <span className="text-[#9A9386]">شاركه {c.discoveredByName}</span>
-                          </div>
-                          <p className="text-sm leading-relaxed text-[#E5DEC9]">{c.detail}</p>
-                        </div>
-                      ))}
-                      {sharedInterrogations.map((i) => (
-                        <div
-                          key={i.id}
-                          className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between text-xs text-[#C89B3C]">
-                            <span className="font-bold">إفادة {i.suspectName}</span>
-                            <span className="text-[#9A9386]">نشرها {i.playerName}</span>
-                          </div>
-                          <p className="text-xs text-[#9A9386]">س: {i.question}</p>
-                          <p className="text-sm leading-relaxed text-[#E5DEC9]">«{i.answer}»</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Chronological Twists Log */}
                 {caseData.activeTwists.length > 0 && (
-                  <div className="space-y-3">
-                    <h3 className="text-sm font-bold text-[#F4EFE6]">
-                      سجل المنعطفات وتطورات القضية ({caseData.activeTwists.length} / {room.maxRounds})
-                    </h3>
-                    <div className="space-y-2.5">
+                  <div className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 space-y-2.5">
+                    <h3 className="text-sm font-bold text-[#F4EFE6]">منعطفات القضية</h3>
+                    <div className="flex flex-wrap gap-1.5">
                       {caseData.activeTwists.map((twist) => (
-                        <div
+                        <button
                           key={twist.round}
-                          className="rounded-xl border border-[#2A303E] bg-[#14171F] p-4 space-y-1"
+                          type="button"
+                          aria-expanded={expandedTwistRound === twist.round}
+                          onClick={() => setExpandedTwistRound((prev) => (prev === twist.round ? null : twist.round))}
+                          className={`flex min-h-[40px] items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                            expandedTwistRound === twist.round
+                              ? 'border-[#C89B3C] bg-[#C89B3C] text-[#0C0E12]'
+                              : 'border-[#2F3646] bg-[#0C0E12]/80 text-[#E5DEC9] hover:border-[#C89B3C]'
+                          }`}
                         >
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-bold text-[#FBBF24]">{twist.title}</span>
-                            <span className="font-mono-tabular text-[#9A9386]">جولة {twist.round}</span>
-                          </div>
-                          <p className="text-xs sm:text-sm leading-relaxed text-[#D6CFC2]">
-                            {twist.description}
-                          </p>
-                        </div>
+                          <Zap className="h-3.5 w-3.5" aria-hidden />
+                          جولة {twist.round}: {twist.title}
+                        </button>
                       ))}
                     </div>
+                    {expandedTwistRound !== null && (
+                      <p className="rounded-lg bg-[#0C0E12]/70 px-3 py-2.5 text-xs leading-relaxed text-[#D6CFC2]">
+                        {caseData.activeTwists.find((t) => t.round === expandedTwistRound)?.description}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
             )}
           </section>
 
-          {/* Team Roster & Live Chat Sidebar (4 cols on desktop, full tab on mobile) */}
+          {/* Team roster & chat sidebar */}
           <aside
             className={`lg:col-span-4 rounded-xl border border-[#2A303E] bg-[#14171F] flex-col ${
               activeTab === 'chat'
@@ -943,44 +989,35 @@ export function InvestigationScreen({
                 : 'hidden lg:flex lg:h-[580px]'
             }`}
           >
-            {/* Compact Team Status */}
             <div className="border-b border-[#262C38] p-3.5 sm:p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h2 className="flex items-center gap-2 text-sm font-bold text-[#F4EFE6]">
-                  <MessageSquare className="h-4 w-4 text-[#C89B3C]" />
+                  <MessageSquare className="h-4 w-4 text-[#C89B3C]" aria-hidden />
                   <span>غرفة نقاش المحققين</span>
                 </h2>
                 <span className="font-mono-tabular text-xs text-[#9A9386]">
                   {connectedPlayers.length} متصلين
                 </span>
               </div>
-
-              <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-wrap gap-1.5">
                 {room.players.map((p) => (
-                  <div
+                  <span
                     key={p.id}
-                    className="rounded-lg border border-[#262C38] bg-[#0C0E12]/70 px-2.5 py-1.5 text-xs"
+                    className="flex items-center gap-1.5 rounded-full border border-[#262C38] bg-[#0C0E12]/70 px-2.5 py-1 text-[11px]"
+                    title={`${p.roleTitle} · نقاط القضية: ${p.caseScore}${p.totalScore > 0 ? ` · المجموع: ${p.totalScore}` : ''}`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="flex min-w-0 items-center gap-1 truncate font-semibold text-[#F4EFE6]">
-                        {p.isBot && <Bot className="h-3 w-3 shrink-0 text-[#E8C97A]" aria-label="محقق آلي" />}
-                        <span className="truncate">{p.name}</span>
-                      </span>
-                      <span className="font-mono-tabular text-[11px] text-[#C89B3C]">
-                        {p.actionPoints}ن
-                      </span>
-                    </div>
-                    <div className="truncate text-[10px] text-[#9A9386]">
-                      {p.ready ? 'جاهز للانتقال' : p.roleTitle}
-                      {` · نقاط القضية: ${p.caseScore}`}
-                      {p.totalScore > 0 ? ` · المجموع: ${p.totalScore}` : ''}
-                    </div>
-                  </div>
+                    <span
+                      className={`h-2 w-2 rounded-full ${p.ready ? 'bg-[#10B981]' : p.connected ? 'bg-[#C89B3C]' : 'bg-[#6B7280]'}`}
+                      aria-hidden="true"
+                    />
+                    {p.isBot && <Bot className="h-3 w-3 text-[#E8C97A]" aria-label="محقق آلي" />}
+                    <span className="font-semibold text-[#F4EFE6]">{p.name}</span>
+                    <span className="font-mono-tabular text-[#C89B3C]">{p.actionPoints}ن</span>
+                  </span>
                 ))}
               </div>
             </div>
 
-            {/* Messages Stream */}
             <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3" data-testid="team-chat-log">
               {room.chat.map((msg) => {
                 if (msg.type === 'system' || msg.type === 'pin') {
@@ -1019,7 +1056,6 @@ export function InvestigationScreen({
               <div ref={chatEndRef} />
             </div>
 
-            {/* Chat Input */}
             <form
               onSubmit={handleSendChat}
               className="border-t border-[#262C38] p-3 flex items-center gap-2"
@@ -1048,7 +1084,7 @@ export function InvestigationScreen({
         </div>
       </main>
 
-      {/* Mobile Bottom Thumb Navigation Bar (<= 15% sticky height cap) */}
+      {/* Mobile bottom navigation */}
       <nav
         role="tablist"
         aria-label="التنقل السريع في التحقيق"
@@ -1058,21 +1094,19 @@ export function InvestigationScreen({
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'clues'}
+            aria-selected={activeTab === 'clue'}
             onClick={() => {
               soundFx.playClick();
-              setActiveTab('clues');
+              setActiveTab('clue');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className={`flex flex-col items-center justify-center gap-1 transition-colors whitespace-nowrap ${
-              activeTab === 'clues' ? 'text-[#C89B3C]' : 'text-[#9A9386] hover:text-[#F4EFE6]'
+            className={`flex flex-col items-center justify-center gap-1 transition-colors ${
+              activeTab === 'clue' ? 'text-[#C89B3C]' : 'text-[#9A9386] hover:text-[#F4EFE6]'
             }`}
           >
-            <FileSearch className="h-5 w-5" />
-            <span className="font-mono-tabular text-[11px] font-semibold">
-              الأدلة ({visibleClues.length})
-            </span>
+            <FileSearch className="h-5 w-5" aria-hidden />
+            <span className="text-[11px] font-semibold">المسرح</span>
           </button>
-
           <button
             type="button"
             role="tab"
@@ -1081,14 +1115,13 @@ export function InvestigationScreen({
               soundFx.playClick();
               setActiveTab('interrogate');
             }}
-            className={`flex flex-col items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+            className={`flex flex-col items-center justify-center gap-1 transition-colors ${
               activeTab === 'interrogate' ? 'text-[#C89B3C]' : 'text-[#9A9386] hover:text-[#F4EFE6]'
             }`}
           >
-            <UserCheck className="h-5 w-5" />
+            <UserCheck className="h-5 w-5" aria-hidden />
             <span className="text-[11px] font-semibold">استجواب</span>
           </button>
-
           <button
             type="button"
             role="tab"
@@ -1097,16 +1130,15 @@ export function InvestigationScreen({
               soundFx.playClick();
               setActiveTab('board');
             }}
-            className={`flex flex-col items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+            className={`flex flex-col items-center justify-center gap-1 transition-colors ${
               activeTab === 'board' ? 'text-[#C89B3C]' : 'text-[#9A9386] hover:text-[#F4EFE6]'
             }`}
           >
-            <Pin className="h-5 w-5" />
+            <Pin className="h-5 w-5" aria-hidden />
             <span className="font-mono-tabular text-[11px] font-semibold">
               اللوحة ({sharedClues.length + sharedInterrogations.length})
             </span>
           </button>
-
           <button
             type="button"
             role="tab"
@@ -1115,11 +1147,11 @@ export function InvestigationScreen({
               soundFx.playClick();
               setActiveTab('chat');
             }}
-            className={`flex flex-col items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+            className={`flex flex-col items-center justify-center gap-1 transition-colors ${
               activeTab === 'chat' ? 'text-[#C89B3C]' : 'text-[#9A9386] hover:text-[#F4EFE6]'
             }`}
           >
-            <MessageSquare className="h-5 w-5" />
+            <MessageSquare className="h-5 w-5" aria-hidden />
             <span className="font-mono-tabular text-[11px] font-semibold">
               {unreadChatCount > 0 ? `النقاش (${unreadChatCount})` : 'النقاش'}
             </span>

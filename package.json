@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test src/game/rules.test.ts server/proceduralEngine.test.ts server/caseGenerator.test.ts server/bots.test.ts tests/ws-flow.test.ts"
+    "test": "node --import tsx --test src/game/rules.test.ts src/game/visualLogic.test.ts server/proceduralEngine.test.ts server/caseGenerator.test.ts server/bots.test.ts tests/ws-flow.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

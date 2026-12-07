@@ -89,6 +89,7 @@ function makeSampleCase(): CaseSecret {
         locationHint: 'بجوار المكتب',
         roundAvailable: 1,
         detail: 'يحتوي على بقايا سم بطيء المفعول.',
+        summary: 'بقايا سم في الكأس المكسور',
       },
       {
         id: 'c2',
@@ -97,6 +98,7 @@ function makeSampleCase(): CaseSecret {
         locationHint: 'الخزنة',
         roundAvailable: 2,
         detail: 'يثبت اختلاس فريد مبلغاً ضخماً.',
+        summary: 'دفتر يثبت اختلاساً ضخماً',
       },
     ],
     candidateWeapons: ['سم في الشاي', 'خنجر فضي', 'حبل حريري'],
